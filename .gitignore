@@ -221,3 +221,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Datos descargados de Open Data BCN y Pl@ntNet (no se suben)
+data/raw/
