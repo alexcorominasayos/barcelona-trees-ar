@@ -33,7 +33,9 @@ SPECIES = {
     "Ulmus pumila": "Ulmus pumila",
 }
 PHOTOS_PER_SPECIES = 300
-OUTPUT_DIR = Path("data/raw/inaturalist")
+# Project folder = two levels above this file (src/ -> project), wherever the terminal is
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+OUTPUT_DIR = PROJECT_ROOT / "data" / "raw" / "inaturalist"
 API_URL = "https://api.inaturalist.org/v1/observations"
 # Only openly licensed photos (can be used with attribution)
 LICENSES = "cc0,cc-by,cc-by-nc,cc-by-sa,cc-by-nc-sa"
