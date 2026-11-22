@@ -224,3 +224,6 @@ __marimo__/
 
 # Datos descargados de Open Data BCN y Pl@ntNet (no se suben)
 data/raw/
+
+# Photo copies made by notebook 02 (rebuilt from data/raw and splits.csv)
+data/processed/images/
