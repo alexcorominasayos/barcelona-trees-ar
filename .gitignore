@@ -227,3 +227,6 @@ data/raw/
 
 # Photo copies made by notebook 02 (rebuilt from data/raw and splits.csv)
 data/processed/images/
+
+# Binary files made by notebook 04
+models/
