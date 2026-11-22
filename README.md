@@ -1,2 +1,105 @@
-# barcelona-trees-ar
-Augmented reality app that identifies Barcelona’s street tree species with a CNN (transfer learning). Unity + FastAPI + Streamlit, trained on Pl@ntNet-300K and Barcelona Open Data.
+# Barcelona Trees AR
+
+Point your phone at a street tree in Barcelona and find out which species it is, shown as a 3D label in augmented reality.
+
+This repository holds the **AI part** of the project: the data, the image classification models and, later, the API that the AR app will call. It is a university project for the RAIA course (Augmented Reality + Artificial Intelligence).
+
+> **Work in progress.** The project is built step by step and this README is updated at each milestone.
+
+## How it will work
+
+```
+Unity AR app ──photo (JPEG)──▶ FastAPI  POST /process ──▶ CNN model
+     ▲                                                       │
+     └──── JSON: species, common name, pollen allergy level ◀┘
+```
+
+A Streamlit panel will let anyone test the model from a browser, without Unity.
+
+## Progress
+
+- [x] Choose the species from the Barcelona tree inventory
+- [x] Collect and clean the training photos
+- [x] Split them into train, validation and test sets
+- [x] Classical baseline: colour and texture features + SVM
+- [ ] Transfer learning with a pretrained CNN (Keras)
+- [ ] Fine-tuning
+- [ ] FastAPI server
+- [ ] Streamlit test panel
+- [ ] Unity AR app
+
+## Data
+
+### Which species?
+
+The Barcelona tree inventory from [Open Data BCN](https://opendata-ajuntament.barcelona.cat/) lists **222,975 trees**. Leaving palms aside, the **15 most common species cover 70% of the trees**, so the model starts with those 15.
+
+![Top 15 species in Barcelona](docs/top_species.png)
+
+![Share of trees covered by the most common species](docs/species_coverage.png)
+
+### Photos
+
+- **Source:** 4,500 research-grade photos from [iNaturalist](https://www.inaturalist.org/), 300 per species, only with open licences and only one photo per observation, so that several near-identical shots of the same tree do not end up split between training and test. They are downloaded with [`src/download_inaturalist.py`](src/download_inaturalist.py).
+- **Manual cleaning:** photos where the tree cannot be identified were removed: distant landscapes, overexposed shots and photos with the species name written on them (the model could learn to read the text instead of looking at the leaves).
+- **Checks in code:** no broken files and all in RGB. 9 photos smaller than 224 px were left out, giving **4,131 photos** in total.
+- **Split:** stratified 70 / 15 / 15 with a fixed random seed, so each set keeps the same proportion of every species: **2,891 train, 620 validation and 620 test**. The exact split is saved in [`data/processed/splits.csv`](data/processed/splits.csv).
+
+![Photos per species after cleaning](docs/photos_per_species.png)
+
+The photos themselves are not stored in this repository. [`data/README.md`](data/README.md) explains how to download all the data.
+
+## Results
+
+All models are compared on the same 620 test photos, which are used only once per model.
+
+| Model | Features | Test top-1 | Test top-3 |
+| --- | --- | --- | --- |
+| Random guess | – | 6.7% | 20.0% |
+| SVM (RBF kernel, C = 10, balanced class weights) | HSV colour histogram + LBP texture | **26.9%** | **54.8%** |
+| CNN with transfer learning | Learned by the network | *coming next* | |
+
+*Top-3: the right species is among the model's three most likely answers.*
+
+**What the classical baseline shows.** On the validation set, colour alone reaches 23.2% and texture alone 22.9%, but together they reach 29.2%: they carry different information. Even so, hand-made features cannot tell apart most species with similar green leaves. This is the result the CNN has to beat.
+
+![Confusion matrix of the SVM on the test set](docs/confusion_svm.png)
+
+## Repository structure
+
+```
+barcelona-trees-ar/
+├── data/
+│   ├── README.md                    how to download the data
+│   ├── raw/                         original data (not in Git)
+│   └── processed/
+│       └── splits.csv               train / validation / test split
+├── docs/                            charts used in this README
+├── notebooks/
+│   ├── 01_exploration.ipynb         tree inventory and species choice
+│   ├── 02_prepare_data.ipynb        photo checks and split
+│   └── 03_classical_baseline.ipynb  colour + texture features and SVM
+├── src/
+│   └── download_inaturalist.py      photo download script
+└── requirements.txt
+```
+
+## Run it yourself
+
+```bash
+python -m venv .venv
+.venv\Scripts\activate          # Windows (on macOS / Linux: source .venv/bin/activate)
+pip install -r requirements.txt
+```
+
+Then download the data following [`data/README.md`](data/README.md) and run the notebooks in order.
+
+## Data sources and licences
+
+- **Tree inventory:** Ajuntament de Barcelona, [Open Data BCN](https://opendata-ajuntament.barcelona.cat/), CC BY 4.0.
+- **Photos:** iNaturalist observers. Each photo keeps its own Creative Commons licence (CC0, CC BY, CC BY-NC, CC BY-SA or CC BY-NC-SA). The download script saves the author and licence of every photo, and the photos are not redistributed here.
+- **Code:** MIT licence, see [`LICENSE`](LICENSE).
+
+## Author
+
+Àlex Coromina Sayós · RAIA course project, 2026.
