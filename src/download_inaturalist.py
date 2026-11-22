@@ -41,8 +41,9 @@ API_URL = "https://api.inaturalist.org/v1/observations"
 LICENSES = "cc0,cc-by,cc-by-nc,cc-by-sa,cc-by-nc-sa"
 
 
-def search_photos(inat_name, n):
-    """Query the API for research-grade observations of a species and return up to n photos."""
+def search_photos(inat_name, n, skip_ids=()):
+    """Query the API for research-grade observations of a species and return up to n photos.
+    Observations whose id is in skip_ids are left out (for example, ones downloaded before)."""
     photos = []
     page = 1
     while len(photos) < n:
@@ -60,6 +61,8 @@ def search_photos(inat_name, n):
         if not results:                   # no more observations
             break
         for obs in results:
+            if obs["id"] in skip_ids:     # already downloaded before: skip it
+                continue
             photo = obs["photos"][0]      # only the first photo of each observation
             photos.append({
                 "observation_id": obs["id"],
