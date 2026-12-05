@@ -21,3 +21,9 @@ Downloaded with the project script:
 Photos are saved in `data/raw/inaturalist/<species>/`, and the author and license
 of each photo in `data/raw/inaturalist/inaturalist_photos.csv`.
 Only research-grade observations with open licenses (CC0, CC BY and variants) are used.
+
+The second download adds up to 500 more photos per species, skipping every
+observation of the first one:
+    python src/download_more_inaturalist.py
+They are saved in `data/raw/inaturalist_extra/<species>/`, with their authors and
+licences in `data/raw/inaturalist_extra/inaturalist_extra_photos.csv`.
