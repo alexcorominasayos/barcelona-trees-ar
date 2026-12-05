@@ -2,19 +2,19 @@
 
 Point your phone at a street tree in Barcelona and find out which species it is, shown as a 3D label in augmented reality.
 
-This repository holds the **AI part** of the project: the data, the image classification models and, later, the API that the AR app will call. It is a university project for the RAIA course (Augmented Reality + Artificial Intelligence).
+This repository holds the **AI part** of the project: the data, the image classification models and the API that the AR app calls. It is a university project for the RAIA course (Augmented Reality + Artificial Intelligence).
 
 > **Work in progress.** The project is built step by step and this README is updated at each milestone.
 
-## How it will work
+## How it works
 
 ```
 Unity AR app ──photo (JPEG)──▶ FastAPI  POST /process ──▶ CNN model
      ▲                                                       │
-     └──── JSON: species, common name, pollen allergy level ◀┘
+     └──── JSON: species, common names, confidence ◀─────────┘
 ```
 
-A Streamlit panel will let anyone test the model from a browser, without Unity.
+A [Streamlit](https://streamlit.io/) panel does the same from a browser, so anyone can test the model without Unity. See [Try the model](#try-the-model).
 
 ## Progress
 
@@ -25,8 +25,9 @@ A Streamlit panel will let anyone test the model from a browser, without Unity.
 - [x] Transfer learning with a pretrained CNN (Keras)
 - [x] Fine-tuning
 - [x] Nearly triple the training photos with a second download
-- [ ] FastAPI server
-- [ ] Streamlit test panel
+- [x] FastAPI server
+- [x] Streamlit test panel
+- [x] Publish the trained model as a GitHub release
 - [ ] Unity AR app
 
 ## Data
@@ -104,9 +105,58 @@ The test result (69.4%) is a little below the validation result (about 74%). Thi
 
 **Where it still fails.** The hardest species are *Quercus ilex* (F1 0.54), often taken for *Ligustrum lucidum*, since both are evergreens with dark, glossy leaves, *Styphnolobium japonicum* (0.57) and *Celtis australis* (0.59), which is still mixed up with *Ulmus pumila*. *Ligustrum lucidum* and *Platanus × acerifolia* act as "default" answers: they find 89% and 83% of their real photos, but only 58% and 54% of the photos labelled with their names really are.
 
-**How sure the model is.** On the validation set, when the model is at least 70% sure (two thirds of the photos) it is right 88% of the time, and when it is at least 90% sure (about half of the photos), 95% of the time. The app will use this: it gives a single answer only when the model is sure, and otherwise shows the three most likely species or asks for a closer photo.
+**How sure the model is.** On the validation set, when the model is at least 70% sure (two thirds of the photos) it is right 88% of the time, and when it is at least 90% sure (about half of the photos), 95% of the time. The API uses this: its `sure` field is true only when the model is at least 70% sure. Otherwise the test panel shows a "Not sure" warning with the three most likely species, and the AR app will do the same.
 
 ![Confusion matrix of the fine-tuned MobileNetV2 on the test set](docs/confusion_finetuned.png)
+
+## Try the model
+
+You do not need to train anything: the trained model is published as a [release](../../releases/latest).
+
+1. Set up Python, once:
+
+   ```bash
+   python -m venv .venv
+   .venv\Scripts\activate          # Windows (on macOS / Linux: source .venv/bin/activate)
+   pip install -r requirements.txt
+   ```
+
+2. Download `mobilenetv2_finetuned.keras` from the [latest release](../../releases/latest) and put it in the `models/` folder.
+3. Start the API with `python src/api.py`. It takes about a minute to load the model and then listens on port 5000. Open <http://localhost:5000/docs> to try it from the browser.
+4. In a second terminal, with the environment activated, start the test panel with `streamlit run src/panel.py`. It opens <http://localhost:8501>.
+
+### The API
+
+[`src/api.py`](src/api.py) is a [FastAPI](https://fastapi.tiangolo.com/) server. `POST /process` receives a photo (JPEG or PNG) in the form field `file` and answers with JSON. This is its real answer to a photo of plane tree leaves:
+
+```json
+{
+  "species": "Platanus x acerifolia",
+  "common_name_es": "Plátano",
+  "common_name_ca": "Plàtan",
+  "trees_in_barcelona": 43928,
+  "confidence": 0.988,
+  "sure": true,
+  "top3": [
+    {"species": "Platanus x acerifolia", "common_name_es": "Plátano", "common_name_ca": "Plàtan", "trees_in_barcelona": 43928, "confidence": 0.988},
+    {"species": "Styphnolobium japonicum", "common_name_es": "Acacia del Japón", "common_name_ca": "Acàcia del Japó", "trees_in_barcelona": 10895, "confidence": 0.006},
+    {"species": "Pinus pinea", "common_name_es": "Pino piñonero", "common_name_ca": "Pi pinyoner", "trees_in_barcelona": 8232, "confidence": 0.002}
+  ]
+}
+```
+
+- **`sure`** is true when the confidence is at least 0.70. On the validation set, those answers were right 88% of the time.
+- **Common names and number of trees** come from the city's tree inventory, exported by notebook 01 to [`data/species_info.csv`](data/species_info.csv).
+- **Same preparation as in training.** Each photo is turned upright using the rotation that phones save in the file, converted to RGB, cropped to a centred square and resized to 224 × 224. If the server prepared photos differently from training, the model would get worse without any warning.
+- **Reachable from a phone.** The server listens on every network of the computer, so a phone on the same Wi-Fi can call `http://<computer IP>:5000/process`. On Windows, allow Python through the firewall for private networks the first time.
+
+### The test panel
+
+![Streamlit test panel showing a species prediction and the top 3](docs/streamlit_panel.png)
+
+[`src/panel.py`](src/panel.py) is a [Streamlit](https://streamlit.io/) page. It does not load the model: it sends the photo to the API exactly as the Unity app will, so it tests the whole chain. You can upload a photo or take one with the webcam.
+
+**A limit to keep in mind.** The model only knows its 15 species and always picks one of them: it cannot say "this is not a tree". A photo of something else gets one of the 15 names, usually with a low confidence, so `sure` is the field to check.
 
 ## Repository structure
 
@@ -114,31 +164,28 @@ The test result (69.4%) is a little below the validation result (about 74%). Thi
 barcelona-trees-ar/
 ├── data/
 │   ├── README.md                    how to download the data
+│   ├── species_info.csv             common names and number of trees of each species
 │   ├── raw/                         original data (not in Git)
 │   └── processed/
 │       └── splits.csv               train / validation / test split
-├── docs/                            charts used in this README
-├── models/                          trained models (not in Git)
+├── docs/                            charts and screenshots used in this README
+├── models/                          trained models (not in Git, see Releases)
 ├── notebooks/
-│   ├── 01_exploration.ipynb         tree inventory and species choice
+│   ├── 01_exploration.ipynb         tree inventory, species choice and species info
 │   ├── 02_prepare_data.ipynb        photo checks and split (both downloads)
 │   ├── 03_classical_baseline.ipynb  colour + texture features and SVM
 │   └── 04_transfer_learning.ipynb   MobileNetV2, frozen and then fine-tuned
 ├── src/
 │   ├── download_inaturalist.py      first photo download
-│   └── download_more_inaturalist.py second download, without repeating photos
+│   ├── download_more_inaturalist.py second download, without repeating photos
+│   ├── api.py                       FastAPI server: photo in, species out
+│   └── panel.py                     Streamlit panel to test the API
 └── requirements.txt
 ```
 
-## Run it yourself
+## Train it yourself
 
-```bash
-python -m venv .venv
-.venv\Scripts\activate          # Windows (on macOS / Linux: source .venv/bin/activate)
-pip install -r requirements.txt
-```
-
-Then download the data following [`data/README.md`](data/README.md) and run the notebooks in order. The random seeds are fixed, so you get the same split and, on the same machine, the same results. Notebook 04 runs on a normal laptop CPU and takes about 2 hours.
+With Python set up as in [Try the model](#try-the-model), download the data following [`data/README.md`](data/README.md) and run the notebooks in order. The random seeds are fixed, so you get the same split and, on the same machine, the same results. Notebook 04 runs on a normal laptop CPU and takes about 2 hours.
 
 Notebook 03 (SVM) was run before the second download. To repeat its result, keep only the rows of `splits.csv` whose `source` is `inaturalist`.
 
