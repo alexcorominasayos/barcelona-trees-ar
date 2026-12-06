@@ -177,17 +177,31 @@ public class TreeIdentifier : MonoBehaviour
 
         // (0.5, 0.5) is the centre of the screen in viewport coordinates (0 to 1)
         Ray ray = cam.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
-        if (Physics.Raycast(ray, out RaycastHit hit, 30f))
+
+        // RaycastAll returns everything the ray goes through within 30 metres, not only the first object.
+        // Vuforia adds objects of its own to the scene, and one of them could be in front of the image,
+        // so we look for the nearest object that belongs to a tree.
+        RaycastHit[] hits = Physics.RaycastAll(ray, 30f);
+        System.Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));   // nearest first
+
+        foreach (RaycastHit hit in hits)
         {
+            Debug.Log("The ray hit " + hit.transform.name + " at " + hit.distance.ToString("0.00") + " m");
+
             // The ray usually hits the photo panel: climb up its parents until the object tagged Tree
             Transform t = hit.transform;
             while (t != null && !t.CompareTag("Tree"))
             {
                 t = t.parent;
             }
-            return t;
+            if (t != null)
+            {
+                return t;
+            }
         }
-        return null;   // nothing in front of the camera within 30 metres
+
+        Debug.Log("The ray did not hit any tree");
+        return null;
     }
 
     // Places the label (on the image's LabelSpot, above the tree or in front of the camera) and fills in the texts
