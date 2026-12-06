@@ -123,12 +123,21 @@ You do not need to train anything: the trained model is published as a [release]
    ```
 
 2. Download `mobilenetv2_finetuned.keras` from the [latest release](../../releases/latest) and put it in the `models/` folder.
-3. Start the API with `python src/api.py`. It takes about a minute to load the model and then listens on port 5000. Open <http://localhost:5000/docs> to try it from the browser.
+3. Start the API with `python src/api.py`. It takes about a minute to load the model and then listens on port 5000. Open <http://localhost:5000/docs> (or <http://localhost:5000/redoc>) to read its documentation and try every endpoint from the browser.
 4. In a second terminal, with the environment activated, start the test panel with `streamlit run src/panel.py`. It opens <http://localhost:8501>.
 
 ### The API
 
-[`src/api.py`](src/api.py) is a [FastAPI](https://fastapi.tiangolo.com/) server. `POST /process` receives a photo (JPEG or PNG) in the form field `file` and answers with JSON. This is its real answer to a photo of plane tree leaves:
+[`src/api.py`](src/api.py) is a [FastAPI](https://fastapi.tiangolo.com/) server with four endpoints:
+
+| Endpoint | What it does |
+| --- | --- |
+| `GET /` | Says whether the server is running. The Unity app checks it when a scene starts. |
+| `POST /process` | Receives a photo (JPEG or PNG) in the form field `file` and answers with the species as JSON. |
+| `GET /species` | The 15 species the model knows, most common first (`?sort=name` for alphabetical order). |
+| `GET /species/{name}` | One species by its scientific name, for example `/species/Celtis_australis`. |
+
+This is the main part of the real answer of `POST /process` to a photo of plane tree leaves:
 
 ```json
 {
@@ -147,15 +156,25 @@ You do not need to train anything: the trained model is published as a [release]
 ```
 
 - **`sure`** is true when the confidence is at least 0.70. On the validation set, those answers were right 88% of the time.
+- **Extra details.** The answer also has `image` (file name, format, width, height and size of the photo received), `processing_ms` and `timestamp`. The Unity app ignores them; the test panel shows them.
 - **Common names and number of trees** come from the city's tree inventory, exported by notebook 01 to [`data/species_info.csv`](data/species_info.csv).
 - **Same preparation as in training.** Each photo is turned upright using the rotation that phones save in the file, converted to RGB, cropped to a centred square and resized to 224 × 224. If the server prepared photos differently from training, the model would get worse without any warning.
+- **Clear errors.** An empty file or one that is not an image gets a 400, a file over 10 MB a 413, and a request without the `file` field a 422, each with a `detail` that says why. Every answer and error is described in `/docs`, generated from the Pydantic models in the code.
+- **Fast from the first photo.** The model is loaded once, when the server starts, and makes a warm-up prediction, so the first photo is as quick as the rest. Reading the photo and running the model happen in a worker thread, so the server keeps answering other requests in the meantime.
 - **Reachable from a phone.** The server listens on every network of the computer, so a phone on the same Wi-Fi can call `http://<computer IP>:5000/process`. On Windows, allow Python through the firewall for private networks the first time.
 
 ### The test panel
 
-![Streamlit test panel showing a species prediction and the top 3](docs/streamlit_panel.png)
+![Streamlit test panel: a Japanese pagoda tree identified with 99% confidence, its top 3 and the photos of the session](docs/streamlit_panel.png)
 
-[`src/panel.py`](src/panel.py) is a [Streamlit](https://streamlit.io/) page. It does not load the model: it sends the photo to the API exactly as the Unity app does, so it tests the whole chain. You can upload a photo or take one with the webcam.
+[`src/panel.py`](src/panel.py) is a [Streamlit](https://streamlit.io/) page. It does not load the model: it sends the photo to the API exactly as the Unity app does, so it tests the whole chain. The sidebar shows whether the API is running, and the page has four tabs:
+
+- **Identify:** upload a photo or take one with the webcam and press **Identify**. It shows the species, the confidence, how many trees of that species Barcelona has, the answer time, the top 3 and the full JSON, plus a list of the photos identified in the session.
+- **Map:** where the trees of a species are in Barcelona, one dot per tree of the city's inventory. It starts on the last species identified. It needs the inventory files in `data/raw/` (see [`data/README.md`](data/README.md)).
+- **Species:** the 15 species the model knows and how many trees of each the city has.
+- **Model:** the results table, the training curves, the confusion matrix and the model's limits.
+
+![Map tab: the 10,895 Japanese pagoda trees of Barcelona, one green dot each](docs/streamlit_map.png)
 
 **A limit to keep in mind.** The model only knows its 15 species and always picks one of them: it cannot say "this is not a tree". A photo of something else gets one of the 15 names, usually with a low confidence, so `sure` is the field to check.
 
@@ -225,7 +244,7 @@ barcelona-trees-ar/
 │   ├── download_inaturalist.py      first photo download
 │   ├── download_more_inaturalist.py second download, without repeating photos
 │   ├── api.py                       FastAPI server: photo in, species out
-│   ├── panel.py                     Streamlit panel to test the API
+│   ├── panel.py                     Streamlit panel: identify, map, species, results
 │   └── copy_photos_to_unity.py      copies the plaza photos and writes their credits
 ├── unity/BarcelonaTreesAR/          Unity project
 │   └── Assets/
