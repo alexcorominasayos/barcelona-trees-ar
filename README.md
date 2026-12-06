@@ -1,5 +1,7 @@
 # Barcelona Trees AR
 
+*Leer en español: [README.es.md](README.es.md)*
+
 Point a camera at the leaves of a Barcelona street tree and find out which species it is, shown as a 3D label in augmented reality.
 
 ![The label follows a photo of a holm oak in front of the webcam](docs/unity_ar_demo.gif)
@@ -252,6 +254,8 @@ barcelona-trees-ar/
 │       ├── Scripts/                 C# scripts (capture, API call, label, plaza, camera)
 │       ├── Prefabs/                 Tree and TreeLabel
 │       └── Photos/                  12 test photos and CREDITS.md
+├── README.md                        this README in English
+├── README.es.md                     this README in Spanish
 └── requirements.txt
 ```
 
@@ -270,4 +274,4 @@ Notebook 03 (SVM) was run before the second download. To repeat its result, keep
 
 ## Author
 
-Àlex · RAIA course project, 2026.
+Àlex Coromina Sayós · RAIA course project, 2026.
