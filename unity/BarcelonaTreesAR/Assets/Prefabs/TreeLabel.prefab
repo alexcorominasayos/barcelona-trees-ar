@@ -12,6 +12,7 @@ GameObject:
   - component: {fileID: 4865492224404361539}
   - component: {fileID: 2082999739305814735}
   - component: {fileID: 7421217758015583662}
+  - component: {fileID: 4847762118134775204}
   m_Layer: 0
   m_Name: TreeLabel
   m_TagString: Untagged
@@ -194,3 +195,16 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 0378a073b7f3909469c9e46be9813fcc, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::FaceCamera
+--- !u!114 &4847762118134775204
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1382789148203347320}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: eb5742777dc9f2143be2cc6232788d2c, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::SmoothFollow
+  smoothing: 4

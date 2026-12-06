@@ -190,7 +190,7 @@ public class TreeIdentifier : MonoBehaviour
         return null;   // nothing in front of the camera within 30 metres
     }
 
-    // Places the label above the tree (or in front of the camera) and fills in the texts
+    // Places the label (on the image's LabelSpot, above the tree or in front of the camera) and fills in the texts
     private void ShowAnswer(TreeAnswer answer, Transform tree)
     {
         if (labelPrefab != null)
@@ -200,19 +200,43 @@ public class TreeIdentifier : MonoBehaviour
                 label = Instantiate(labelPrefab);   // the first time, make the label from the prefab
             }
             label.gameObject.SetActive(true);
+            // Vuforia hides the children of an image when it loses sight of it: make sure the label is visible
+            label.GetComponent<Renderer>().enabled = true;
 
             Camera cam = Camera.main;
-            if (tree != null)
+
+            // Does the object in the centre have a child called "LabelSpot"? (the ImageTarget does)
+            Transform spot = (tree != null) ? tree.Find("LabelSpot") : null;
+            if (spot != null && cam != null)
             {
-                // The panel is on the tree's -forward side, facing the walkway:
-                // put the label above it and 1 metre towards the walkway
-                label.transform.position = tree.position + Vector3.up * labelHeight - tree.forward * 1f;
+                // The label becomes a child of the spot, so it moves with the image.
+                // false = keep the label's own local values instead of its current place in the world.
+                label.transform.SetParent(spot, false);
+                label.transform.localPosition = Vector3.zero;
+
+                // Scale it so that it looks as big on screen as a free label at labelDistance metres:
+                // twice as far away needs twice the size. (LabelSpot and the ImageTarget keep scale 1.)
+                float distance = Vector3.Distance(cam.transform.position, spot.position);
+                label.transform.localScale = Vector3.one * (distance / labelDistance);
             }
-            else if (cam != null)
+            else
             {
-                // No tree found (for example with the webcam): float in front of the camera.
-                // The label is about 5 metres wide, so further away it looks smaller on screen.
-                label.transform.position = cam.transform.position + cam.transform.forward * labelDistance;
+                // A free label, not attached to anything, at its normal size
+                label.transform.SetParent(null, false);
+                label.transform.localScale = Vector3.one;
+
+                if (tree != null)
+                {
+                    // The panel is on the tree's -forward side, facing the walkway:
+                    // put the label above it and 1 metre towards the walkway
+                    label.transform.position = tree.position + Vector3.up * labelHeight - tree.forward * 1f;
+                }
+                else if (cam != null)
+                {
+                    // No tree found (for example a real leaf with the webcam): float in front of the camera.
+                    // The label is about 5 metres wide, so further away it looks smaller on screen.
+                    label.transform.position = cam.transform.position + cam.transform.forward * labelDistance;
+                }
             }
 
             label.color = answer.sure ? sureColour : notSureColour;
