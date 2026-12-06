@@ -213,21 +213,21 @@ public class TreeIdentifier : MonoBehaviour
         }
     }
 
-    // Text of the label when the model is sure. <b>, <i> and <mark> are TextMeshPro rich text tags;
-    // <mark> draws a dark background behind the text so it can be read against the sky.
+    // Text of the label when the model is sure. <b> (bold) and <i> (italic) are TextMeshPro rich text tags.
+    // The black outline that makes it readable against the sky is set in the label's material.
     private static string SureText(TreeAnswer a)
     {
-        return "<mark=#00000099><b>" + a.common_name_es + " · " + a.common_name_ca + "</b>\n"
+        return "<b>" + a.common_name_es + " · " + a.common_name_ca + "</b>\n"
                + "<i>" + a.species + "</i>\n"
-               + Percent(a.confidence) + " · " + a.trees_in_barcelona.ToString("N0") + " trees in Barcelona</mark>";
+               + Percent(a.confidence) + " · " + a.trees_in_barcelona.ToString("N0") + " trees in Barcelona";
     }
 
     // Text of the label when the model is not sure: its best guess, with a question mark
     private static string NotSureText(TreeAnswer a)
     {
-        return "<mark=#00000099><b>Not sure</b>\n"
+        return "<b>Not sure</b>\n"
                + "<i>" + a.species + "</i>? " + Percent(a.confidence) + "\n"
-               + "Try a closer photo of the leaves</mark>";
+               + "Try a closer photo of the leaves";
     }
 
     // The 3 most likely species, one per line
