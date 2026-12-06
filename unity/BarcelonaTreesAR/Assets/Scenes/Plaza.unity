@@ -572,6 +572,11 @@ MonoBehaviour:
   apiUrl: http://127.0.0.1:5000/process
   viewfinderSize: 0.6
   saveLastCapture: 1
+  labelPrefab: {fileID: 2082999739305814735, guid: b7ccf3f64929dcd4f906a3c4d2eb6c88, type: 3}
+  resultText: {fileID: 0}
+  labelHeight: 2.6
+  sureColour: {r: 0.45, g: 0.9, b: 0.35, a: 1}
+  notSureColour: {r: 1, g: 0.8, b: 0.2, a: 1}
 --- !u!1 &832575517
 GameObject:
   m_ObjectHideFlags: 0

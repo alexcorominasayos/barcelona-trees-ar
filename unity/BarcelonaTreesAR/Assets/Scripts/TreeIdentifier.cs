@@ -1,5 +1,6 @@
 using System.Collections;
 using System.IO;
+using TMPro;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.Networking;
@@ -26,8 +27,9 @@ public class TreeAnswer : SpeciesGuess
 }
 
 // Press Space (or call Identify from a UI button): Unity captures the square inside the white
-// viewfinder, sends it as a JPEG to the API and reads the answer. It follows Dolors' robot
-// example, but it sends a photo in a form instead of a JSON.
+// viewfinder, sends it as a JPEG to the API and shows the answer as a 3D label above the tree,
+// plus the top 3 on the screen. It follows Dolors' robot example, but it sends a photo
+// in a form instead of a JSON.
 public class TreeIdentifier : MonoBehaviour
 {
     // Same computer as the API, so 127.0.0.1. A phone would need the PC's IP here.
@@ -40,7 +42,15 @@ public class TreeIdentifier : MonoBehaviour
     // Save each capture as Captures/last_capture.jpg (next to Assets) to see what the model receives
     public bool saveLastCapture = true;
 
-    private bool busy;   // true while waiting for an answer, so a second press does not send another photo
+    [Header("Showing the answer")]
+    public TMP_Text labelPrefab;    // 3D TextMeshPro text saved as a prefab: the floating label
+    public TMP_Text resultText;     // optional text on a Canvas for the top 3
+    public float labelHeight = 2.6f;                                // height of the label above the ground
+    public Color sureColour = new Color(0.45f, 0.9f, 0.35f);        // green: the model is sure
+    public Color notSureColour = new Color(1f, 0.8f, 0.2f);         // yellow: the model is not sure
+
+    private bool busy;        // true while waiting for an answer, so a second press does not send another photo
+    private TMP_Text label;   // the label in the scene; it is created once and moved to each tree
 
     private void Update()
     {
@@ -64,6 +74,15 @@ public class TreeIdentifier : MonoBehaviour
     private IEnumerator CaptureAndSend()
     {
         busy = true;
+
+        // Hide the old label, so it does not appear in the new photo
+        if (label != null)
+        {
+            label.gameObject.SetActive(false);
+        }
+
+        // Remember which tree is in the middle of the screen now, before the user walks away
+        Transform tree = FindTreeInCentre();
 
         // The screen can only be captured once the frame has been completely drawn
         yield return new WaitForEndOfFrame();
@@ -121,7 +140,9 @@ public class TreeIdentifier : MonoBehaviour
                 yield break;
             }
 
-            // For now, write the answer in the Console (step 8.4 will show it as a 3D label)
+            ShowAnswer(answer, tree);
+
+            // Also write the answer in the Console, useful to check the numbers
             string verdict = answer.sure ? "Sure" : "Not sure";
             Debug.Log(verdict + ": " + answer.species + " (" + answer.common_name_es + " / "
                       + answer.common_name_ca + "), " + Mathf.RoundToInt(answer.confidence * 100) + "%");
@@ -132,6 +153,99 @@ public class TreeIdentifier : MonoBehaviour
         }
 
         busy = false;
+    }
+
+    // Sends an invisible ray from the middle of the screen and returns the tree it hits, if any
+    private Transform FindTreeInCentre()
+    {
+        Camera cam = Camera.main;
+        if (cam == null)
+        {
+            return null;
+        }
+
+        // (0.5, 0.5) is the centre of the screen in viewport coordinates (0 to 1)
+        Ray ray = cam.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
+        if (Physics.Raycast(ray, out RaycastHit hit, 30f))
+        {
+            // The ray usually hits the photo panel: climb up its parents until the object tagged Tree
+            Transform t = hit.transform;
+            while (t != null && !t.CompareTag("Tree"))
+            {
+                t = t.parent;
+            }
+            return t;
+        }
+        return null;   // nothing in front of the camera within 30 metres
+    }
+
+    // Places the label above the tree (or in front of the camera) and fills in the texts
+    private void ShowAnswer(TreeAnswer answer, Transform tree)
+    {
+        if (labelPrefab != null)
+        {
+            if (label == null)
+            {
+                label = Instantiate(labelPrefab);   // the first time, make the label from the prefab
+            }
+            label.gameObject.SetActive(true);
+
+            Camera cam = Camera.main;
+            if (tree != null)
+            {
+                // The panel is on the tree's -forward side, facing the walkway:
+                // put the label above it and 1 metre towards the walkway
+                label.transform.position = tree.position + Vector3.up * labelHeight - tree.forward * 1f;
+            }
+            else if (cam != null)
+            {
+                // No tree found (for example with the webcam): float 2 metres in front of the camera
+                label.transform.position = cam.transform.position + cam.transform.forward * 2f;
+            }
+
+            label.color = answer.sure ? sureColour : notSureColour;
+            label.text = answer.sure ? SureText(answer) : NotSureText(answer);
+        }
+
+        if (resultText != null)
+        {
+            resultText.text = Top3Text(answer);
+        }
+    }
+
+    // Text of the label when the model is sure. <b>, <i> and <mark> are TextMeshPro rich text tags;
+    // <mark> draws a dark background behind the text so it can be read against the sky.
+    private static string SureText(TreeAnswer a)
+    {
+        return "<mark=#00000099><b>" + a.common_name_es + " · " + a.common_name_ca + "</b>\n"
+               + "<i>" + a.species + "</i>\n"
+               + Percent(a.confidence) + " · " + a.trees_in_barcelona.ToString("N0") + " trees in Barcelona</mark>";
+    }
+
+    // Text of the label when the model is not sure: its best guess, with a question mark
+    private static string NotSureText(TreeAnswer a)
+    {
+        return "<mark=#00000099><b>Not sure</b>\n"
+               + "<i>" + a.species + "</i>? " + Percent(a.confidence) + "\n"
+               + "Try a closer photo of the leaves</mark>";
+    }
+
+    // The 3 most likely species, one per line
+    private static string Top3Text(TreeAnswer a)
+    {
+        string text = "<b>Top 3</b>";
+        for (int i = 0; i < a.top3.Length; i++)
+        {
+            SpeciesGuess g = a.top3[i];
+            text += "\n" + (i + 1) + ". <i>" + g.species + "</i> (" + g.common_name_es + "): " + Percent(g.confidence);
+        }
+        return text;
+    }
+
+    // 0.973 -> "97%"
+    private static string Percent(float confidence)
+    {
+        return Mathf.RoundToInt(confidence * 100) + "%";
     }
 
     // Draws the white viewfinder every frame. The lines sit just outside the square,
