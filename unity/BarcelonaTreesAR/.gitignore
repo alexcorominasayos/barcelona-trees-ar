@@ -51,3 +51,10 @@ crashlytics-build.properties
 
 # Not adding screenshots
 /[Cc]aptures/
+
+# Vuforia SDK: everyone downloads it from developer.vuforia.com (too big, and PTC's licence)
+/[Pp]ackages/com.ptc.vuforia.engine-*.tgz
+# Vuforia licence key: personal, like a password. Must stay after the .meta rule above
+/[Aa]ssets/[Rr]esources/VuforiaConfiguration.asset*
+# Vuforia runtime data written in Play Mode (QCAR is Vuforia's old name)
+/QCAR/

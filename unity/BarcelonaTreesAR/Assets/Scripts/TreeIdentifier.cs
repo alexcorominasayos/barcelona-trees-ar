@@ -46,6 +46,7 @@ public class TreeIdentifier : MonoBehaviour
     public TMP_Text labelPrefab;    // 3D TextMeshPro text saved as a prefab: the floating label
     public TMP_Text resultText;     // optional text on a Canvas for the top 3
     public float labelHeight = 2.6f;                                // height of the label above the ground
+    public float labelDistance = 6f;                                // with no tree in the centre (webcam): metres in front of the camera
     public Color sureColour = new Color(0.45f, 0.9f, 0.35f);        // green: the model is sure
     public Color notSureColour = new Color(1f, 0.8f, 0.2f);         // yellow: the model is not sure
 
@@ -86,7 +87,17 @@ public class TreeIdentifier : MonoBehaviour
 
         // The screen can only be captured once the frame has been completely drawn
         yield return new WaitForEndOfFrame();
+
+        // In Play Mode, Vuforia passes the webcam image through a small 640x480 texture and can leave it
+        // as the "active" drawing target. null means "the screen", so the capture reads the Game view.
+        RenderTexture.active = null;
         Texture2D screenshot = ScreenCapture.CaptureScreenshotAsTexture();
+        if (screenshot == null)
+        {
+            Debug.LogError("Could not capture the screen. Try again.");
+            busy = false;   // without this, Identify would stay blocked until Play is stopped
+            yield break;
+        }
 
         // Keep only the square inside the viewfinder, in the middle of the screen
         int side = Mathf.RoundToInt(screenshot.height * viewfinderSize);
@@ -199,8 +210,9 @@ public class TreeIdentifier : MonoBehaviour
             }
             else if (cam != null)
             {
-                // No tree found (for example with the webcam): float 2 metres in front of the camera
-                label.transform.position = cam.transform.position + cam.transform.forward * 2f;
+                // No tree found (for example with the webcam): float in front of the camera.
+                // The label is about 5 metres wide, so further away it looks smaller on screen.
+                label.transform.position = cam.transform.position + cam.transform.forward * labelDistance;
             }
 
             label.color = answer.sure ? sureColour : notSureColour;
