@@ -521,6 +521,7 @@ GameObject:
   m_Component:
   - component: {fileID: 435807642}
   - component: {fileID: 435807643}
+  - component: {fileID: 435807644}
   m_Layer: 0
   m_Name: ApiClient
   m_TagString: Untagged
@@ -556,6 +557,21 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::ApiConnectionTest
   apiBaseUrl: http://127.0.0.1:5000
+--- !u!114 &435807644
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 435807641}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 4d05b1f3477fa6e4abe52c111fbb08a1, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::TreeIdentifier
+  apiUrl: http://127.0.0.1:5000/process
+  viewfinderSize: 0.6
+  saveLastCapture: 1
 --- !u!1 &832575517
 GameObject:
   m_ObjectHideFlags: 0

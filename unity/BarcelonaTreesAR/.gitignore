@@ -48,3 +48,6 @@ crashlytics-build.properties
 *.apk
 *.aab
 *.app
+
+# Not adding screenshots
+/[Cc]aptures/
