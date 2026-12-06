@@ -1,10 +1,10 @@
 # Barcelona Trees AR
 
-Point your phone at a street tree in Barcelona and find out which species it is, shown as a 3D label in augmented reality.
+Point a camera at the leaves of a Barcelona street tree and find out which species it is, shown as a 3D label in augmented reality.
 
-This repository holds the **AI part** of the project: the data, the image classification models and the API that the AR app calls. It is a university project for the RAIA course (Augmented Reality + Artificial Intelligence).
+![The label follows a photo of a holm oak in front of the webcam](docs/unity_ar_demo.gif)
 
-> **Work in progress.** The project is built step by step and this README is updated at each milestone.
+This repository holds the whole project: the data and the image classification models, the API that serves them, and the Unity app that shows the answer in augmented reality. It is a university project for the RAIA course (Augmented Reality + Artificial Intelligence).
 
 ## How it works
 
@@ -14,7 +14,7 @@ Unity AR app ──photo (JPEG)──▶ FastAPI  POST /process ──▶ CNN mo
      └──── JSON: species, common names, confidence ◀─────────┘
 ```
 
-A [Streamlit](https://streamlit.io/) panel does the same from a browser, so anyone can test the model without Unity. See [Try the model](#try-the-model).
+A [Streamlit](https://streamlit.io/) panel does the same from a browser, so anyone can test the model without Unity. See [Try the model](#try-the-model) and [The Unity app](#the-unity-app).
 
 ## Progress
 
@@ -28,7 +28,8 @@ A [Streamlit](https://streamlit.io/) panel does the same from a browser, so anyo
 - [x] FastAPI server
 - [x] Streamlit test panel
 - [x] Publish the trained model as a GitHub release
-- [ ] Unity AR app
+- [x] Unity app: a virtual plaza to test it in the classroom
+- [x] Augmented reality with Vuforia and the webcam
 
 ## Data
 
@@ -105,7 +106,7 @@ The test result (69.4%) is a little below the validation result (about 74%). Thi
 
 **Where it still fails.** The hardest species are *Quercus ilex* (F1 0.54), often taken for *Ligustrum lucidum*, since both are evergreens with dark, glossy leaves, *Styphnolobium japonicum* (0.57) and *Celtis australis* (0.59), which is still mixed up with *Ulmus pumila*. *Ligustrum lucidum* and *Platanus × acerifolia* act as "default" answers: they find 89% and 83% of their real photos, but only 58% and 54% of the photos labelled with their names really are.
 
-**How sure the model is.** On the validation set, when the model is at least 70% sure (two thirds of the photos) it is right 88% of the time, and when it is at least 90% sure (about half of the photos), 95% of the time. The API uses this: its `sure` field is true only when the model is at least 70% sure. Otherwise the test panel shows a "Not sure" warning with the three most likely species, and the AR app will do the same.
+**How sure the model is.** On the validation set, when the model is at least 70% sure (two thirds of the photos) it is right 88% of the time, and when it is at least 90% sure (about half of the photos), 95% of the time. The API uses this: its `sure` field is true only when the model is at least 70% sure. Otherwise the test panel shows a "Not sure" warning with the three most likely species, and the Unity app does the same.
 
 ![Confusion matrix of the fine-tuned MobileNetV2 on the test set](docs/confusion_finetuned.png)
 
@@ -154,9 +155,54 @@ You do not need to train anything: the trained model is published as a [release]
 
 ![Streamlit test panel showing a species prediction and the top 3](docs/streamlit_panel.png)
 
-[`src/panel.py`](src/panel.py) is a [Streamlit](https://streamlit.io/) page. It does not load the model: it sends the photo to the API exactly as the Unity app will, so it tests the whole chain. You can upload a photo or take one with the webcam.
+[`src/panel.py`](src/panel.py) is a [Streamlit](https://streamlit.io/) page. It does not load the model: it sends the photo to the API exactly as the Unity app does, so it tests the whole chain. You can upload a photo or take one with the webcam.
 
 **A limit to keep in mind.** The model only knows its 15 species and always picks one of them: it cannot say "this is not a tree". A photo of something else gets one of the 15 names, usually with a low confidence, so `sure` is the field to check.
+
+## The Unity app
+
+The Unity project is in [`unity/BarcelonaTreesAR`](unity/BarcelonaTreesAR). It has two scenes that share the same scripts: one to show the app in a classroom without trees, and one with augmented reality.
+
+### Plaza: a virtual square
+
+![Virtual plaza with a green label above a tree and the top 3 on the left](docs/unity_plaza.png)
+
+Twelve trees, each with a photo from the test set on a panel at eye level: ten that the model gets right with confidence and two where it is not sure. You walk with **W A S D**, look around holding the **right mouse button**, aim the white viewfinder at a photo and press **Identify** (or Space).
+
+### WebcamAR: augmented reality with Vuforia
+
+![Webcam view: a phone showing a photo of a tipu tree, identified as Tipuana tipu with 92%](docs/unity_webcam_ar.png)
+
+The camera is a [Vuforia](https://developer.vuforia.com/) `ARCamera`, which shows the real webcam image and draws the 3D objects on top of it. You hold a real leaf, or a photo on a phone, inside the viewfinder and press **Identify**:
+
+- **Any leaf or photo** gets identified, and the label floats in front of the camera.
+- **The holm oak photo** (`Quercus_ilex_412226377.jpg`) is also an `ImageTarget`: Vuforia knows that exact image, so the label sticks to it, follows it when you move the phone and grows or shrinks as you bring it closer or further away (the GIF at the top). Vuforia only finds the image; the species still comes from the model.
+
+### How it works
+
+1. **Capture.** At the end of the frame, [`TreeIdentifier.cs`](unity/BarcelonaTreesAR/Assets/Scripts/TreeIdentifier.cs) copies the screen, keeps the square inside the viewfinder and encodes it as a JPEG. The old label is hidden first, so it is not in the photo.
+2. **Send.** A coroutine posts the JPEG to `/process` with `UnityWebRequest`, in the same form field `file` as the test panel, and reads the answer with `JsonUtility`.
+3. **Show.** An invisible ray from the centre of the screen finds the tree (or the image) in front of the camera. A TextMeshPro label appears over it (above the tree in the plaza, on the photo with the webcam), green when `sure` is true and yellow with "Not sure" otherwise, always turned towards the camera. The top 3 appears on the left.
+
+What had to be fixed along the way:
+
+- **Colours.** URP post-processing (tonemapping, bloom) changed the colours of the photos and lowered the confidence, so it is turned off on the camera.
+- **Framing.** The model is sensitive to what is in the picture: sending the whole screen, with sky and ground, gave much lower confidences. The viewfinder sends only the centre square.
+- **Vuforia's capture.** In Play Mode Vuforia leaves its 640 × 480 webcam texture as the active render target, so the script points back to the screen (`RenderTexture.active = null`) before capturing.
+- **Finding the image.** The ImageTarget needs a thin collider the size of the photo. With a box much bigger than the photo, the camera can end up inside it, and a ray that starts inside a collider does not detect it: the label never stuck to the photo until the box was fitted. The script also checks every object the ray goes through (`Physics.RaycastAll`), not only the first one.
+- **Tracking.** The label is shown only while the image is really *Tracked*, not when Vuforia only estimates where it is, and [`SmoothFollow.cs`](unity/BarcelonaTreesAR/Assets/Scripts/SmoothFollow.cs) smooths the small jumps of the tracking.
+
+### Run it
+
+1. Start the API as in [Try the model](#try-the-model). Unity calls `http://127.0.0.1:5000/process`, so both must run on the same computer.
+2. Open `unity/BarcelonaTreesAR` with **Unity 6.6** (6000.6.3f1) from Unity Hub.
+3. Open `Assets/Scenes/Plaza` and press Play.
+
+For the **WebcamAR** scene you also need Vuforia, which is not stored in this repository (it is PTC's software, with its own licence):
+
+1. Download the Vuforia Engine package for Unity from the [Vuforia developer portal](https://developer.vuforia.com/downloads/sdk) and import it with **Assets > Import Package > Custom Package**. Until then, Unity reports that the Vuforia package is missing.
+2. Create a free licence key in the portal. Select the `ARCamera`, click **Open Vuforia Engine configuration** and paste it. The key is saved in `Assets/Resources/VuforiaConfiguration.asset`, which `.gitignore` keeps out of Git: it is personal, like a password.
+3. Open `Assets/Scenes/WebcamAR`, press Play and allow the webcam.
 
 ## Repository structure
 
@@ -179,7 +225,14 @@ barcelona-trees-ar/
 │   ├── download_inaturalist.py      first photo download
 │   ├── download_more_inaturalist.py second download, without repeating photos
 │   ├── api.py                       FastAPI server: photo in, species out
-│   └── panel.py                     Streamlit panel to test the API
+│   ├── panel.py                     Streamlit panel to test the API
+│   └── copy_photos_to_unity.py      copies the plaza photos and writes their credits
+├── unity/BarcelonaTreesAR/          Unity project
+│   └── Assets/
+│       ├── Scenes/                  Plaza and WebcamAR
+│       ├── Scripts/                 C# scripts (capture, API call, label, plaza, camera)
+│       ├── Prefabs/                 Tree and TreeLabel
+│       └── Photos/                  12 test photos and CREDITS.md
 └── requirements.txt
 ```
 
@@ -192,9 +245,10 @@ Notebook 03 (SVM) was run before the second download. To repeat its result, keep
 ## Data sources and licences
 
 - **Tree inventory:** Ajuntament de Barcelona, [Open Data BCN](https://opendata-ajuntament.barcelona.cat/), CC BY 4.0.
-- **Photos:** iNaturalist observers. Each photo keeps its own Creative Commons licence (CC0, CC BY, CC BY-NC, CC BY-SA or CC BY-NC-SA). The download script saves the author and licence of every photo, and the photos are not redistributed here.
+- **Photos:** iNaturalist observers. Each photo keeps its own Creative Commons licence (CC0, CC BY, CC BY-NC, CC BY-SA or CC BY-NC-SA). The download script saves the author and licence of every photo. The training photos are not redistributed here; only the 12 photos of the Unity plaza are, with their authors and licences in [`CREDITS.md`](unity/BarcelonaTreesAR/Assets/Photos/CREDITS.md).
+- **Vuforia Engine:** PTC. Not included; download it and use your own licence key.
 - **Code:** MIT licence, see [`LICENSE`](LICENSE).
 
 ## Author
 
-Àlex Coromina Sayós · RAIA course project, 2026.
+Àlex · RAIA course project, 2026.
