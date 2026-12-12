@@ -18,6 +18,8 @@ App de RA (Unity) ──foto (JPEG)──▶ FastAPI  POST /process ──▶ mo
 
 Un panel de [Streamlit](https://streamlit.io/) hace lo mismo desde el navegador, así que cualquiera puede probar el modelo sin Unity. Consulta [Probar el modelo](#probar-el-modelo) y [La app de Unity](#la-app-de-unity).
 
+Si el cliente envía también su ubicación, la API combina la foto con los árboles del inventario de Barcelona que hay alrededor: consulta [Añadir la ubicación](#añadir-la-ubicación).
+
 ## Progreso
 
 - [x] Elegir las especies a partir del inventario de árboles de Barcelona
@@ -32,6 +34,7 @@ Un panel de [Streamlit](https://streamlit.io/) hace lo mismo desde el navegador,
 - [x] Publicar el modelo entrenado como release de GitHub
 - [x] App de Unity: una plaza virtual para probarla en clase
 - [x] Realidad aumentada con Vuforia y la webcam
+- [x] Combinar la foto con los árboles que rodean al usuario (ubicación)
 
 ## Datos
 
@@ -112,6 +115,32 @@ El resultado de test (69,4 %) queda un poco por debajo del de validación (un 74
 
 ![Matriz de confusión de MobileNetV2 con fine-tuning en el conjunto de test](docs/confusion_finetuned.png)
 
+### Añadir la ubicación
+
+El inventario de la ciudad dice dónde está cada uno de sus árboles, así que la ubicación del usuario es una buena pista: si la mayoría de los árboles a menos de 30 m son plátanos, una foto dudosa probablemente también es de un plátano. [`notebooks/05_location.ipynb`](notebooks/05_location.ipynb) combina las dos pistas:
+
+```
+puntuación = probabilidad que da la foto × (cuota de la especie entre los árboles del inventario dentro del radio) ^ peso
+```
+
+Después las puntuaciones se reescalan para que sumen 1. Cada especie recibe un árbol imaginario cerca, así que el mapa nunca descarta una especie del todo. Sin árboles cerca (fuera de Barcelona, por ejemplo) todas las especies tienen la misma cuota y la respuesta es la de la foto.
+
+Las fotos vienen de iNaturalist y no se hicieron junto a los árboles del inventario, así que la ubicación es **simulada**: cada foto de validación y de test se coloca junto a un árbol del inventario de su misma especie elegido al azar, con 10 m de error de GPS, cinco veces por foto. El radio (30 m) y el peso (4) se eligieron con el conjunto de validación, y el de test se usó una sola vez:
+
+| Método | Top-1 en test | Top-3 en test |
+| --- | --- | --- |
+| Solo la foto (el modelo) | 69,4 % | 90,8 % |
+| Solo el mapa (la especie más común a menos de 30 m) | 65,9 % | 95,6 % |
+| Foto + ubicación | **90,5 %** | **99,5 %** |
+
+- **Las dos pistas se complementan.** Ni la foto ni el mapa llegan al 70 % por separado, pero juntas aciertan 9 de cada 10 fotos.
+- **Las especies más difíciles son las que más ganan:** *Quercus ilex* pasa de encontrar el 40 % de sus fotos al 86 %, *Styphnolobium japonicum* del 51 % al 88 % y *Celtis australis* del 57 % al 89 %.
+- **Con un GPS peor sigue ayudando.** Con 30 m de error de GPS, foto + ubicación llega al 77,0 %.
+- **El umbral del 70 % sigue sirviendo.** Con la ubicación, el 94 % de las respuestas son seguras, y de esas acierta el 94 %.
+- **La simulación es optimista.** Da por hecho que el árbol está en el inventario (calles y parques, no jardines privados), que el GPS funciona y que la foto es del árbol que tiene al lado el usuario.
+
+![Acierto en validación para cada radio de búsqueda: foto + ubicación, solo el mapa y solo la foto](docs/location_validation.png)
+
 ## Probar el modelo
 
 No hace falta entrenar nada: el modelo entrenado está publicado como [release](../../releases/latest).
@@ -135,7 +164,7 @@ No hace falta entrenar nada: el modelo entrenado está publicado como [release](
 | Endpoint | Qué hace |
 | --- | --- |
 | `GET /` | Dice si el servidor está en marcha. La app de Unity lo comprueba al empezar una escena. |
-| `POST /process` | Recibe una foto (JPEG o PNG) en el campo de formulario `file` y responde con la especie en JSON. |
+| `POST /process` | Recibe una foto (JPEG o PNG) en el campo de formulario `file`, y opcionalmente la ubicación del usuario en `lat` y `lon`, y responde con la especie en JSON. |
 | `GET /species` | Las 15 especies que conoce el modelo, de la más común a la menos común (`?sort=name` para ordenarlas alfabéticamente). |
 | `GET /species/{name}` | Una especie por su nombre científico, por ejemplo `/species/Celtis_australis`. |
 
@@ -158,10 +187,11 @@ Esta es la parte principal de la respuesta real de `POST /process` a una foto de
 ```
 
 - **`sure`** es verdadero cuando la confianza llega al menos a 0,70. En el conjunto de validación, esas respuestas acertaron el 88 % de las veces.
+- **Ubicación (opcional).** Con los campos de formulario `lat` y `lon`, la API cuenta los árboles del inventario de cada especie a menos de 30 m (un KDTree los encuentra en microsegundos) y los combina con la foto como en el notebook 05. La respuesta incluye entonces un campo `location` con el número de árboles cercanos, las especies más comunes y lo que decía la foto sola. Sin `lat` y `lon` la respuesta es la misma que antes, así que la app de Unity no necesita ningún cambio. Hacen falta los ficheros del inventario en `data/raw/`; sin ellos la API usa solo la foto, y `GET /` lo indica.
 - **Más detalles.** La respuesta también incluye `image` (nombre del fichero, formato, ancho, alto y tamaño de la foto recibida), `processing_ms` y `timestamp`. La app de Unity los ignora; el panel de pruebas los muestra.
 - **Los nombres comunes y el número de árboles** salen del inventario de arbolado de la ciudad, exportado por el notebook 01 a [`data/species_info.csv`](data/species_info.csv).
 - **La misma preparación que en el entrenamiento.** Cada foto se endereza con la rotación que guardan los móviles en el fichero, se pasa a RGB, se recorta un cuadrado centrado y se reduce a 224 × 224. Si el servidor preparase las fotos de otra forma que en el entrenamiento, el modelo empeoraría sin avisar.
-- **Errores claros.** Un fichero vacío o que no es una imagen recibe un 400, uno de más de 10 MB un 413, y una petición sin el campo `file` un 422, cada uno con un `detail` que explica el motivo. Todas las respuestas y errores están descritos en `/docs`, que se genera a partir de los modelos Pydantic del código.
+- **Errores claros.** Un fichero vacío, uno que no es una imagen o solo uno de `lat` y `lon` recibe un 400, un fichero de más de 10 MB un 413, y una petición sin el campo `file` o con `lat` o `lon` fuera de rango un 422, cada uno con un `detail` que explica el motivo. Todas las respuestas y errores están descritos en `/docs`, que se genera a partir de los modelos Pydantic del código.
 - **Rápida desde la primera foto.** El modelo se carga una sola vez, al arrancar el servidor, y hace una predicción de calentamiento, así que la primera foto va tan rápida como las demás. La foto se lee y el modelo se ejecuta en un hilo aparte, así que mientras tanto el servidor sigue respondiendo a otras peticiones.
 - **Accesible desde el móvil.** El servidor escucha en todas las redes del ordenador, así que un móvil en la misma wifi puede llamar a `http://<IP del ordenador>:5000/process`. En Windows, la primera vez hay que permitir Python en el firewall para las redes privadas.
 
@@ -171,10 +201,12 @@ Esta es la parte principal de la respuesta real de `POST /process` a una foto de
 
 [`src/panel.py`](src/panel.py) es una página de [Streamlit](https://streamlit.io/). No carga el modelo: envía la foto a la API exactamente igual que la app de Unity, así que prueba toda la cadena. La barra lateral muestra si la API está en marcha, y la página tiene cuatro pestañas:
 
-- **Identify:** sube una foto o hazla con la webcam y pulsa **Identify**. Muestra la especie, la confianza, cuántos árboles de esa especie hay en Barcelona, el tiempo de respuesta, el top 3 y el JSON completo, además de una lista de las fotos identificadas en la sesión.
+- **Identify:** sube una foto o hazla con la webcam y pulsa **Identify**. Muestra la especie, la confianza, cuántos árboles de esa especie hay en Barcelona, el tiempo de respuesta, el top 3 y el JSON completo, además de una lista de las fotos identificadas en la sesión. Opcionalmente se puede elegir una ubicación: junto a un árbol del inventario de una especie elegido al azar (simulada, útil para una demo fuera de Barcelona) o unas coordenadas escritas a mano. Un mapa pequeño muestra el punto y los árboles de alrededor, y la respuesta explica qué ha aportado la ubicación.
 - **Map:** dónde están los árboles de una especie en Barcelona, con un punto por cada árbol del inventario de la ciudad. Empieza en la última especie identificada. Necesita los ficheros del inventario en `data/raw/` (consulta [`data/README.md`](data/README.md)).
 - **Species:** las 15 especies que conoce el modelo y cuántos árboles de cada una tiene la ciudad.
-- **Model:** la tabla de resultados, las curvas de entrenamiento, la matriz de confusión y los límites del modelo.
+- **Model:** la tabla de resultados, las curvas de entrenamiento, la matriz de confusión, los resultados con la ubicación y los límites del modelo.
+
+![Pestaña Identify con una ubicación simulada: el punto en un mapa pequeño y lo que han aportado los árboles cercanos a la respuesta](docs/streamlit_location.png)
 
 ![Pestaña Map: las 10.895 acacias del Japón de Barcelona, cada una con un punto verde](docs/streamlit_map.png)
 
@@ -241,11 +273,12 @@ barcelona-trees-ar/
 │   ├── 01_exploration.ipynb         inventario, elección de especies y ficha de cada una
 │   ├── 02_prepare_data.ipynb        revisión de las fotos y división (las dos descargas)
 │   ├── 03_classical_baseline.ipynb  características de color + textura y SVM
-│   └── 04_transfer_learning.ipynb   MobileNetV2, congelada y después con fine-tuning
+│   ├── 04_transfer_learning.ipynb   MobileNetV2, congelada y después con fine-tuning
+│   └── 05_location.ipynb            cuánto ayudan los árboles que rodean al usuario
 ├── src/
 │   ├── download_inaturalist.py      primera descarga de fotos
 │   ├── download_more_inaturalist.py segunda descarga, sin repetir fotos
-│   ├── api.py                       servidor FastAPI: entra una foto, sale la especie
+│   ├── api.py                       servidor FastAPI: entra una foto (y la ubicación), sale la especie
 │   ├── panel.py                     panel de Streamlit: identificar, mapa, especies, resultados
 │   └── copy_photos_to_unity.py      copia las fotos de la plaza y escribe sus créditos
 ├── unity/BarcelonaTreesAR/          proyecto de Unity
@@ -274,4 +307,4 @@ El notebook 03 (SVM) se ejecutó antes de la segunda descarga. Para repetir su r
 
 ## Autor
 
-Àlex Coromina Sayós · proyecto de la asignatura RAIA, 2026.
+Àlex Coromina Saós · proyecto de la asignatura RAIA, 2026.

@@ -18,6 +18,8 @@ Unity AR app ──photo (JPEG)──▶ FastAPI  POST /process ──▶ CNN mo
 
 A [Streamlit](https://streamlit.io/) panel does the same from a browser, so anyone can test the model without Unity. See [Try the model](#try-the-model) and [The Unity app](#the-unity-app).
 
+If the client also sends its location, the API combines the photo with the trees of Barcelona's inventory around it: see [Adding the location](#adding-the-location).
+
 ## Progress
 
 - [x] Choose the species from the Barcelona tree inventory
@@ -32,6 +34,7 @@ A [Streamlit](https://streamlit.io/) panel does the same from a browser, so anyo
 - [x] Publish the trained model as a GitHub release
 - [x] Unity app: a virtual plaza to test it in the classroom
 - [x] Augmented reality with Vuforia and the webcam
+- [x] Combine the photo with the trees around the user (location)
 
 ## Data
 
@@ -112,6 +115,32 @@ The test result (69.4%) is a little below the validation result (about 74%). Thi
 
 ![Confusion matrix of the fine-tuned MobileNetV2 on the test set](docs/confusion_finetuned.png)
 
+### Adding the location
+
+The city's inventory says where each of its trees stands, so the user's location is a strong hint: if most trees within 30 m are plane trees, a doubtful photo is probably a plane tree too. [`notebooks/05_location.ipynb`](notebooks/05_location.ipynb) combines both hints:
+
+```
+score = probability from the photo × (share of the species among the inventory trees within the radius) ^ weight
+```
+
+The scores are then scaled to add up to 1. Every species gets one imaginary tree nearby, so the map never rules one out completely. With no trees nearby (outside Barcelona, for example) every species gets the same share and the answer is the photo's.
+
+The photos come from iNaturalist and were not taken at the trees of the inventory, so the location is **simulated**: each validation and test photo is placed next to a random inventory tree of its own species, with 10 m of GPS error, five times per photo. The radius (30 m) and the weight (4) were chosen on the validation set, and the test set was used once:
+
+| Method | Test top-1 | Test top-3 |
+| --- | --- | --- |
+| Photo only (the model) | 69.4% | 90.8% |
+| Map only (most common species within 30 m) | 65.9% | 95.6% |
+| Photo + location | **90.5%** | **99.5%** |
+
+- **The two hints complement each other.** Neither the photo nor the map reaches 70% alone, but together they get 9 of every 10 photos right.
+- **The weakest species gain the most:** *Quercus ilex* goes from 40% to 86% of its photos found, *Styphnolobium japonicum* from 51% to 88% and *Celtis australis* from 57% to 89%.
+- **A worse GPS still helps.** With 30 m of GPS error, photo + location gets 77.0%.
+- **The 70% threshold still works.** With the location, 94% of the answers are sure, and 94% of those are right.
+- **The simulation is optimistic.** It assumes that the tree is in the inventory (streets and parks, not private gardens), that the GPS works and that the photo is of the tree next to the user.
+
+![Validation accuracy for each search radius: photo + location, map only and photo only](docs/location_validation.png)
+
 ## Try the model
 
 You do not need to train anything: the trained model is published as a [release](../../releases/latest).
@@ -135,7 +164,7 @@ You do not need to train anything: the trained model is published as a [release]
 | Endpoint | What it does |
 | --- | --- |
 | `GET /` | Says whether the server is running. The Unity app checks it when a scene starts. |
-| `POST /process` | Receives a photo (JPEG or PNG) in the form field `file` and answers with the species as JSON. |
+| `POST /process` | Receives a photo (JPEG or PNG) in the form field `file`, and optionally the user's location in `lat` and `lon`, and answers with the species as JSON. |
 | `GET /species` | The 15 species the model knows, most common first (`?sort=name` for alphabetical order). |
 | `GET /species/{name}` | One species by its scientific name, for example `/species/Celtis_australis`. |
 
@@ -158,10 +187,11 @@ This is the main part of the real answer of `POST /process` to a photo of plane 
 ```
 
 - **`sure`** is true when the confidence is at least 0.70. On the validation set, those answers were right 88% of the time.
+- **Location (optional).** With the form fields `lat` and `lon`, the API counts the inventory trees of each species within 30 m (a KDTree finds them in microseconds) and combines them with the photo as in notebook 05. The answer then has a `location` field with the number of trees nearby, the most common species and what the photo alone said. Without `lat` and `lon` the answer is the same as before, so the Unity app needs no change. This needs the inventory files in `data/raw/`; without them the API uses the photo only, and `GET /` says so.
 - **Extra details.** The answer also has `image` (file name, format, width, height and size of the photo received), `processing_ms` and `timestamp`. The Unity app ignores them; the test panel shows them.
 - **Common names and number of trees** come from the city's tree inventory, exported by notebook 01 to [`data/species_info.csv`](data/species_info.csv).
 - **Same preparation as in training.** Each photo is turned upright using the rotation that phones save in the file, converted to RGB, cropped to a centred square and resized to 224 × 224. If the server prepared photos differently from training, the model would get worse without any warning.
-- **Clear errors.** An empty file or one that is not an image gets a 400, a file over 10 MB a 413, and a request without the `file` field a 422, each with a `detail` that says why. Every answer and error is described in `/docs`, generated from the Pydantic models in the code.
+- **Clear errors.** An empty file, one that is not an image, or only one of `lat` and `lon` gets a 400, a file over 10 MB a 413, and a request without the `file` field or with `lat` or `lon` out of range a 422, each with a `detail` that says why. Every answer and error is described in `/docs`, generated from the Pydantic models in the code.
 - **Fast from the first photo.** The model is loaded once, when the server starts, and makes a warm-up prediction, so the first photo is as quick as the rest. Reading the photo and running the model happen in a worker thread, so the server keeps answering other requests in the meantime.
 - **Reachable from a phone.** The server listens on every network of the computer, so a phone on the same Wi-Fi can call `http://<computer IP>:5000/process`. On Windows, allow Python through the firewall for private networks the first time.
 
@@ -171,10 +201,12 @@ This is the main part of the real answer of `POST /process` to a photo of plane 
 
 [`src/panel.py`](src/panel.py) is a [Streamlit](https://streamlit.io/) page. It does not load the model: it sends the photo to the API exactly as the Unity app does, so it tests the whole chain. The sidebar shows whether the API is running, and the page has four tabs:
 
-- **Identify:** upload a photo or take one with the webcam and press **Identify**. It shows the species, the confidence, how many trees of that species Barcelona has, the answer time, the top 3 and the full JSON, plus a list of the photos identified in the session.
+- **Identify:** upload a photo or take one with the webcam and press **Identify**. It shows the species, the confidence, how many trees of that species Barcelona has, the answer time, the top 3 and the full JSON, plus a list of the photos identified in the session. Optionally, choose a location: next to a random inventory tree of a species (simulated, handy for a demo outside Barcelona) or typed coordinates. A small map shows the point and the trees around it, and the answer says what the location added.
 - **Map:** where the trees of a species are in Barcelona, one dot per tree of the city's inventory. It starts on the last species identified. It needs the inventory files in `data/raw/` (see [`data/README.md`](data/README.md)).
 - **Species:** the 15 species the model knows and how many trees of each the city has.
-- **Model:** the results table, the training curves, the confusion matrix and the model's limits.
+- **Model:** the results table, the training curves, the confusion matrix, the results with the location and the model's limits.
+
+![Identify tab with a simulated location: the point on a small map and what the trees nearby added to the answer](docs/streamlit_location.png)
 
 ![Map tab: the 10,895 Japanese pagoda trees of Barcelona, one green dot each](docs/streamlit_map.png)
 
@@ -241,11 +273,12 @@ barcelona-trees-ar/
 │   ├── 01_exploration.ipynb         tree inventory, species choice and species info
 │   ├── 02_prepare_data.ipynb        photo checks and split (both downloads)
 │   ├── 03_classical_baseline.ipynb  colour + texture features and SVM
-│   └── 04_transfer_learning.ipynb   MobileNetV2, frozen and then fine-tuned
+│   ├── 04_transfer_learning.ipynb   MobileNetV2, frozen and then fine-tuned
+│   └── 05_location.ipynb            how much the trees around the user help
 ├── src/
 │   ├── download_inaturalist.py      first photo download
 │   ├── download_more_inaturalist.py second download, without repeating photos
-│   ├── api.py                       FastAPI server: photo in, species out
+│   ├── api.py                       FastAPI server: photo (and location) in, species out
 │   ├── panel.py                     Streamlit panel: identify, map, species, results
 │   └── copy_photos_to_unity.py      copies the plaza photos and writes their credits
 ├── unity/BarcelonaTreesAR/          Unity project
