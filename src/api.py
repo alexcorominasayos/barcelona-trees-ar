@@ -9,7 +9,9 @@ to read the documentation and try every endpoint from the browser.
 
 Endpoints:
     GET  /                 is the server running?
-    POST /process          send a photo (form field "file") and get the species as JSON
+    POST /process          send a photo (form field "file") and get the species as JSON.
+                           Optional form fields "lat" and "lon": the user's location, to
+                           combine the photo with the trees of the inventory around them
     GET  /species          the 15 species the model knows (?sort=trees or ?sort=name)
     GET  /species/{name}   one species, for example /species/Celtis_australis
 
@@ -28,9 +30,10 @@ import keras
 import numpy as np
 import pandas as pd
 import uvicorn
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
+from sklearn.neighbors import KDTree
 
 # ---------------------------------------------------------------------------
 # 1. Settings
@@ -40,7 +43,23 @@ MODEL_PATH = PROJECT_ROOT / "models" / "mobilenetv2_finetuned.keras"
 SPECIES_INFO_PATH = PROJECT_ROOT / "data" / "species_info.csv"
 IMG_SIZE = (224, 224)            # same size as in training
 SURE_THRESHOLD = 0.70            # on validation, answers at least this sure were right 88% of the time
+                                 # (94% when the location is added, notebook 05)
 MAX_BYTES = 10 * 1024 * 1024     # 10 MB: more than any phone photo, and it keeps the server's memory safe
+
+# Location: Barcelona's tree inventory (Open Data BCN), the same three files as notebooks 01 and 05.
+# They are not in Git (see data/README.md). Without them the API still works, using the photo only
+RAW = PROJECT_ROOT / "data" / "raw"
+INVENTORY_FILES = [RAW / "arbrat_viari.csv",    # street trees
+                   RAW / "arbrat_zona.csv",     # trees in green zones
+                   RAW / "arbrat_parcs.csv"]    # trees in parks
+RADIUS_M = 30            # look for inventory trees up to 30 m around the user (chosen on validation, notebook 05)
+LOCATION_WEIGHT = 4      # how much the map counts against the photo (chosen on validation, notebook 05)
+ALPHA = 1                # every species gets 1 imaginary tree nearby, so the map never rules one out completely
+# Latitude/longitude -> metres, as in notebook 05: a flat map around the centre of Barcelona.
+# Over a few kilometres the error of treating the Earth as flat is tiny
+LAT0, LON0 = 41.39, 2.17
+M_PER_DEG_LAT = 111_320                                 # one degree of latitude is always ~111 km
+M_PER_DEG_LON = 111_320 * np.cos(np.radians(LAT0))      # degrees of longitude shrink away from the equator
 
 # uvicorn's logger writes our messages in the terminal with the same "INFO:" format as its own
 # (it is called "uvicorn.error", but it is uvicorn's logger for every kind of message)
@@ -83,6 +102,25 @@ class ImageDetails(BaseModel):
     size_kb: float = Field(description="File size in kilobytes", examples=[61.4])
 
 
+class NearbySpecies(BaseModel):
+    """One species and how many of its trees the inventory has near the user."""
+    species: str = Field(description="Scientific name", examples=["Platanus x acerifolia"])
+    trees: int = Field(ge=0, description="Trees of this species within the radius", examples=[12])
+
+
+class LocationDetails(BaseModel):
+    """What the map added to the answer. Only present when the client sends lat and lon."""
+    latitude: float = Field(examples=[41.3870])
+    longitude: float = Field(examples=[2.1701])
+    radius_m: int = Field(description="Inventory trees are searched within this distance", examples=[RADIUS_M])
+    trees_nearby: int = Field(ge=0, description="Inventory trees of the 15 species within radius_m",
+                              examples=[18])
+    used: bool = Field(description="True if there were trees nearby, so the map was combined with the photo. "
+                                   "False (for example outside Barcelona): the answer is the photo only")
+    nearby_species: list[NearbySpecies] = Field(description="Most common species within radius_m, up to 3")
+    photo_only: SpeciesGuess = Field(description="What the photo alone said, before adding the map")
+
+
 class Prediction(SpeciesGuess):
     """Answer of POST /process: the best species at the top level, then the top 3 and some details."""
     sure: bool = Field(description=f"True if confidence >= {SURE_THRESHOLD}. "
@@ -92,6 +130,9 @@ class Prediction(SpeciesGuess):
     processing_ms: int = Field(description="Time the server took to answer, in milliseconds", examples=[95])
     timestamp: str = Field(description="When the answer was made (server's local time)",
                            examples=["2026-12-06T18:30:00"])
+    location: LocationDetails | None = Field(
+        default=None, description="Only when lat and lon are sent and the server has the tree inventory "
+                                  "(see GET /). The species, confidence and top3 above already include it")
 
 
 class Status(BaseModel):
@@ -99,6 +140,9 @@ class Status(BaseModel):
     status: str = Field(examples=["ok"])
     species: int = Field(description="Number of species the model knows", examples=[15])
     model: str = Field(description="Model file in use", examples=["mobilenetv2_finetuned.keras"])
+    location: bool = Field(description="True if the tree inventory is loaded, so POST /process uses lat and lon")
+    inventory_trees: int = Field(description="Inventory trees of the 15 species the server knows the place of",
+                                 examples=[156000])
 
 
 # ---------------------------------------------------------------------------
@@ -113,6 +157,8 @@ async def lifespan(app: FastAPI):
     # The model's outputs follow the alphabetical order of the photo folders, as in training
     loaded["class_names"] = sorted(loaded["species_info"].index)
     loaded["model"] = keras.models.load_model(MODEL_PATH)
+    # Where every tree of the 15 species is, ready to answer "which trees are near this point?"
+    loaded["tree_index"], loaded["tree_labels"] = load_inventory(loaded["class_names"])
     # Warm-up: the first prediction is the slowest, because TensorFlow prepares its computation.
     # Make it now with a black image, so the first real photo does not have to wait
     loaded["model"].predict(np.zeros((1, *IMG_SIZE, 3), dtype="float32"), verbose=0)
@@ -127,8 +173,10 @@ app = FastAPI(
     title="Barcelona Trees API",
     description="Identifies the 15 most common street-tree species of Barcelona from a photo, "
                 "ideally of the leaves. Model: MobileNetV2 fine-tuned with transfer learning. "
-                "On 620 test photos it is right 69.4% of the time, and 90.8% within its top 3.",
-    version="1.1.0",
+                "On 620 test photos it is right 69.4% of the time, and 90.8% within its top 3. "
+                "Optionally, it combines the photo with the trees of Barcelona's inventory around the user "
+                "(form fields lat and lon): in a simulation, 90.5% right and 99.5% within the top 3.",
+    version="1.2.0",
     lifespan=lifespan,           # use the start-up and shutdown code above
 )
 
@@ -177,13 +225,70 @@ def predict(image):
     return loaded["model"].predict(batch, verbose=0)[0]
 
 
+# --- Location helpers (the same formula as notebook 05) ---------------------
+def base_species(name):
+    """Same rule as notebook 01: keep genus + species (+ "x" for hybrids), drop the variety."""
+    parts = name.replace("×", "x").split()
+    if len(parts) >= 3 and parts[1] == "x":       # hybrids like "Platanus x acerifolia"
+        return " ".join(parts[:3])
+    return " ".join(parts[:2])
+
+
+def to_metres(lat, lon):
+    """Latitude/longitude -> metres east and north of the centre of Barcelona (one row per point)."""
+    return np.column_stack([(np.asarray(lon) - LON0) * M_PER_DEG_LON,
+                            (np.asarray(lat) - LAT0) * M_PER_DEG_LAT])
+
+
+def load_inventory(class_names):
+    """
+    Read the inventory and keep the trees of the 15 species, with their place and class number.
+    Returns (KDTree, labels), or (None, None) if the files are missing: then lat and lon are ignored.
+    A KDTree sorts the points by position, so finding the trees within 30 m of a point takes
+    microseconds instead of measuring the distance to every tree of the city.
+    """
+    if not all(f.exists() for f in INVENTORY_FILES):
+        logger.warning("Tree inventory not found in data/raw: lat and lon will be ignored (photo only)")
+        return None, None
+    columns = ["cat_nom_cientific", "latitud", "longitud"]      # only what the location needs
+    trees = pd.concat([pd.read_csv(f, usecols=columns) for f in INVENTORY_FILES], ignore_index=True)
+    trees = trees.dropna()                                      # a tree without coordinates is no use here
+    trees["species"] = trees["cat_nom_cientific"].apply(base_species).str.replace(" ", "_")
+    trees = trees[trees["species"].isin(class_names)]           # only the species the model knows
+    # Class number of each tree, in the same order as the model's outputs
+    labels = trees["species"].map({name: i for i, name in enumerate(class_names)}).to_numpy()
+    logger.info(f"Tree inventory ready: {len(trees):,} trees of the {len(class_names)} species")
+    return KDTree(to_metres(trees["latitud"], trees["longitud"])), labels
+
+
+def trees_around(lat, lon):
+    """How many inventory trees of each species are within RADIUS_M of the point (one count per species)."""
+    neighbours = loaded["tree_index"].query_radius(to_metres([lat], [lon]), r=RADIUS_M)[0]
+    return np.bincount(loaded["tree_labels"][neighbours], minlength=len(loaded["class_names"]))
+
+
+def add_location(probs, counts):
+    """
+    Combine the photo with the map (naive Bayes, notebook 05):
+    score = probability from the photo x (share of the species among the trees nearby) ^ LOCATION_WEIGHT.
+    The model was trained with class weights, so it has no favourite species of its own: the map
+    brings in which species are common right here. The scores are scaled to add up to 1 again.
+    """
+    local_share = (counts + ALPHA) / (counts.sum() + ALPHA * len(counts))
+    scores = probs * local_share ** LOCATION_WEIGHT
+    return scores / scores.sum()
+
+
 # ---------------------------------------------------------------------------
 # 5. Endpoints
 # ---------------------------------------------------------------------------
 @app.get("/", response_model=Status, tags=["server"], summary="Check that the server is running")
 def health():
     """Unity's connection test (ApiConnectionTest) calls this when the scene starts."""
-    return {"status": "ok", "species": len(loaded["class_names"]), "model": MODEL_PATH.name}
+    has_inventory = loaded["tree_index"] is not None
+    return {"status": "ok", "species": len(loaded["class_names"]), "model": MODEL_PATH.name,
+            "location": has_inventory,
+            "inventory_trees": len(loaded["tree_labels"]) if has_inventory else 0}
 
 
 @app.post(
@@ -192,18 +297,30 @@ def health():
     tags=["model"],
     summary="Identify the tree species in a photo",
     responses={                      # documents the possible errors in /docs, next to the 200 answer
-        400: {"description": "The file is empty or is not an image"},
+        400: {"description": "The file is empty or is not an image, or only one of lat and lon was sent"},
         413: {"description": "The file is larger than 10 MB"},
-        422: {"description": "The request has no form field called 'file' (FastAPI checks it by itself)"},
+        422: {"description": "No form field called 'file', or lat/lon are not numbers in range "
+                             "(FastAPI checks it by itself)"},
     },
 )
-async def process(file: UploadFile = File(description="Photo of the tree, JPEG or PNG")):
+async def process(
+    file: UploadFile = File(description="Photo of the tree, JPEG or PNG"),
+    # Optional form fields: a client that does not send them (like the Unity app) gets the photo-only
+    # answer, exactly as before. ge/le: FastAPI answers 422 if a value is outside the range
+    lat: float | None = Form(default=None, ge=-90, le=90, description="User's latitude, e.g. 41.3870"),
+    lon: float | None = Form(default=None, ge=-180, le=180, description="User's longitude, e.g. 2.1701"),
+):
     """
     Receive a photo and return the most likely species, whether the model is sure about it,
     and the 3 most likely species. The Unity app sends a capture of its viewfinder and the
     Streamlit panel sends the uploaded photo, both in the multipart form field "file".
+    With lat and lon, the answer also takes into account which species grow within 30 m.
     """
     start = time.perf_counter()                   # to measure how long the answer takes
+
+    # Step 0: a location needs both numbers
+    if (lat is None) != (lon is None):
+        raise HTTPException(status_code=400, detail="Send both lat and lon, or neither")
 
     # Step 1: check the type the client declares. A client that does not know the type sends
     # none or the generic "application/octet-stream": those pass, and step 3 checks the real content
@@ -232,10 +349,31 @@ async def process(file: UploadFile = File(description="Photo of the tree, JPEG o
 
     # Step 4: ask the model for one probability per species
     probs = await asyncio.to_thread(predict, image)
+
+    # Step 5 (only with lat and lon): combine the photo with the trees around the user
+    location = None
+    if lat is not None and loaded["tree_index"] is not None:
+        counts = trees_around(lat, lon)           # trees of each species within RADIUS_M
+        photo_probs = probs                       # keep what the photo alone said, to show it
+        used = bool(counts.sum() > 0)             # no trees nearby (outside Barcelona...): photo only
+        if used:
+            probs = add_location(photo_probs, counts)
+        photo_best = int(np.argmax(photo_probs))
+        location = {
+            "latitude": lat,
+            "longitude": lon,
+            "radius_m": RADIUS_M,
+            "trees_nearby": int(counts.sum()),
+            "used": used,
+            "nearby_species": [{"species": loaded["class_names"][i].replace("_", " "), "trees": int(counts[i])}
+                               for i in np.argsort(counts)[::-1][:3] if counts[i] > 0],
+            "photo_only": describe(photo_best, photo_probs[photo_best]),
+        }
+
     top3 = np.argsort(probs)[::-1][:3]            # positions of the 3 highest probabilities
     best = top3[0]
 
-    # Step 5: build the answer. FastAPI checks it against Prediction and turns it into JSON
+    # Step 6: build the answer. FastAPI checks it against Prediction and turns it into JSON
     answer = {
         **describe(best, probs[best]),            # the best answer, at the top level of the JSON
         "sure": bool(probs[best] >= SURE_THRESHOLD),   # False: the app suggests a closer photo
@@ -249,10 +387,12 @@ async def process(file: UploadFile = File(description="Photo of the tree, JPEG o
         },
         "processing_ms": round((time.perf_counter() - start) * 1000),
         "timestamp": datetime.now().isoformat(timespec="seconds"),
+        "location": location,                     # None (null in JSON) without lat and lon
     }
     # One line per photo in the server's terminal, handy during the demo
+    place = f", {location['trees_nearby']} trees within {RADIUS_M} m" if location else ""
     logger.info(f"{answer['species']} {answer['confidence']:.0%} in {answer['processing_ms']} ms "
-                f"({file.filename}, {image.width}x{image.height})")
+                f"({file.filename}, {image.width}x{image.height}{place})")
     return answer
 
 

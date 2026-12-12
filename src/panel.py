@@ -11,6 +11,7 @@ bottom. That "rerun" is why this panel:
   - keeps the API's answer in st.session_state, so it is not lost on the next rerun
   - caches data that does not change (st.cache_data), so it is not read again on every rerun
   - sends the photo inside a form, so it only goes to the API when "Identify" is pressed
+  - remembers the simulated location, so it does not jump to another tree on every rerun
 """
 from datetime import datetime
 from pathlib import Path
@@ -33,6 +34,7 @@ INVENTORY_FILES = [RAW / "arbrat_viari.csv",    # street trees
                    RAW / "arbrat_zona.csv",     # zone trees
                    RAW / "arbrat_parcs.csv"]    # park trees
 MAX_BYTES = 10 * 1024 * 1024                             # same limit as the API: 10 MB
+PLACA_CATALUNYA = (41.3870, 2.1701)                      # starting point for typed coordinates
 
 st.set_page_config(page_title="Barcelona Trees", page_icon="🌳", layout="wide")
 
@@ -41,12 +43,13 @@ st.set_page_config(page_title="Barcelona Trees", page_icon="🌳", layout="wide"
 # ---------------------------------------------------------------------------
 # Each browser tab is a separate session with its own st.session_state (like a dictionary).
 # Reloading the page starts a new session, which starts empty again.
-for key, empty_value in {"result": None, "photo": None, "history": []}.items():
+for key, empty_value in {"result": None, "photo": None, "history": [], "sim_point": None}.items():
     if key not in st.session_state:                      # only the first time in this session
         st.session_state[key] = empty_value
 # "result":  last answer of POST /process
 # "photo":   bytes of the photo of that answer, to show it next to the answer
 # "history": one row per photo identified in this session
+# "sim_point": (latitude, longitude) of the tree chosen for the simulated location
 
 
 # ---------------------------------------------------------------------------
@@ -75,12 +78,17 @@ def get_species():
     return pd.DataFrame(answer.json())
 
 
-def identify(photo):
-    """POST /process with the photo, like the Unity app. Returns (answer, None) or (None, error message)."""
+def identify(photo, point=None):
+    """
+    POST /process with the photo, like the Unity app, and the location if there is one.
+    Returns (answer, None) or (None, error message).
+    """
     # Multipart form field "file": file name, bytes and type (image/jpeg, image/png)
     files = {"file": (photo.name, photo.getvalue(), photo.type)}
+    # Optional form fields lat and lon. Without them the API answers from the photo only
+    data = {"lat": point[0], "lon": point[1]} if point else None
     try:
-        answer = requests.post(f"{API_URL}/process", files=files, timeout=30)
+        answer = requests.post(f"{API_URL}/process", files=files, data=data, timeout=30)
     except requests.exceptions.Timeout:                  # the API is running but did not answer in time
         return None, "The API took more than 30 seconds to answer. Try again."
     except requests.exceptions.ConnectionError:          # nothing is listening on port 5000
@@ -91,7 +99,7 @@ def identify(photo):
     if answer.status_code in (400, 413):                 # errors the API explains in its "detail" field
         return None, f"The API could not use this file: {answer.json()['detail']}"
     if answer.status_code == 422:                        # the request did not have the expected shape
-        return None, "The request did not have the format the API expects (form field 'file')."
+        return None, "The request did not have the format the API expects (form field 'file', lat and lon)."
     if not answer.ok:                                    # any other error code, such as 500
         return None, f"The API answered with an error (HTTP {answer.status_code})."
     return answer.json(), None
@@ -124,6 +132,35 @@ def load_inventory():
     return trees[trees["species"].isin(model_species)]   # only the species the model knows
 
 
+def pick_tree():
+    """
+    Callback of the species list and the "Another tree" button: put the simulated user next to
+    a random inventory tree of the chosen species, as if they were standing there with the phone.
+    A callback runs before the rerun, so the new point is already there when the page is drawn.
+    """
+    trees = load_inventory()
+    same_species = trees[trees["species"] == st.session_state["sim_species"]]
+    tree = same_species.sample(1).iloc[0]                # a different random tree every time
+    st.session_state["sim_point"] = (float(tree["latitud"]), float(tree["longitud"]))
+
+
+def show_place(point, metres=60):
+    """A small map: the user's point in red and the inventory trees of the 15 species around it in green."""
+    lat, lon = point
+    trees = load_inventory()
+    # A square of about 120 x 120 m centred on the point (1 degree of latitude is ~111 km)
+    dlat = metres / 111_320
+    dlon = dlat / 0.75                                   # degrees of longitude are ~25% shorter in Barcelona
+    around = trees[trees["latitud"].between(lat - dlat, lat + dlat)
+                   & trees["longitud"].between(lon - dlon, lon + dlon)]
+    dots = pd.concat([
+        pd.DataFrame({"lat": around["latitud"], "lon": around["longitud"], "color": "#2e7d32", "size": 2.0}),
+        pd.DataFrame({"lat": [lat], "lon": [lon], "color": ["#d62728"], "size": [4.0]}),   # drawn last, on top
+    ], ignore_index=True)
+    # color and size are column names: each dot takes its own colour and radius (in metres)
+    st.map(dots, latitude="lat", longitude="lon", color="color", size="size", zoom=17, height=260)
+
+
 # ---------------------------------------------------------------------------
 # 5. Showing an answer
 # ---------------------------------------------------------------------------
@@ -147,6 +184,18 @@ def show_result(result, photo_bytes):
         time.metric("Answer time", f"{result['processing_ms']} ms",
                     help="Time the API took to read the photo and run the model")
 
+        # What the location added (only when lat and lon were sent)
+        location = result.get("location")
+        if location and location["used"]:
+            nearby = ", ".join(f"*{n['species']}* ({n['trees']})" for n in location["nearby_species"])
+            photo_only = location["photo_only"]
+            st.info(f"📍 **Location used:** {location['trees_nearby']} trees of the 15 species "
+                    f"within {location['radius_m']} m: {nearby}.  \n"
+                    f"The photo alone said *{photo_only['species']}* ({photo_only['confidence']:.0%}).")
+        elif location:
+            st.info(f"📍 No inventory trees within {location['radius_m']} m (outside Barcelona, or a "
+                    "private garden?), so the answer uses the photo only.")
+
         st.subheader("Top 3")
         for option in result["top3"]:                    # from most to least likely
             st.markdown(f"*{option['species']}* · {option['common_name_es']}: **{option['confidence']:.0%}**")
@@ -166,6 +215,11 @@ with st.sidebar:
     if status is not None:
         st.success(f"API running · {status['species']} species")
         st.caption(f"Model: {status['model']}")
+        # .get: an older API without these fields still works with this panel
+        if status.get("location"):
+            st.caption(f"Location: on · {status['inventory_trees']:,} trees in the inventory")
+        else:
+            st.caption("Location: off (the API did not find the inventory in data/raw)")
         st.markdown(f"[API documentation]({API_URL}/docs)")
     else:
         st.error("The API is not running. Start it in another terminal:")
@@ -175,7 +229,8 @@ with st.sidebar:
     st.markdown("- Fill the photo with **leaves**, close up and in focus.\n"
                 "- The model only knows the 15 species of the **Species** tab: "
                 "any other tree gets the most similar one.\n"
-                "- Below 70% confidence the answer is shown in yellow: try a closer photo.")
+                "- Below 70% confidence the answer is shown in yellow: try a closer photo.\n"
+                "- Add a **location** and the API also looks at the trees around you.")
 
 
 # ---------------------------------------------------------------------------
@@ -190,6 +245,32 @@ identify_tab, map_tab, species_tab, model_tab = st.tabs(["🔍 Identify", "🗺�
 with identify_tab:
     # Outside the form: changing it reruns the page at once and shows the right input
     source = st.radio("Photo from", ["File", "Camera"], horizontal=True)
+
+    # Location, also outside the form, because what it shows depends on the option chosen
+    place = st.radio("Location", ["None", "Next to a tree (simulated)", "Type coordinates"], horizontal=True,
+                     help="The API combines the photo with the trees of the inventory within 30 m")
+    point = None                                         # (latitude, longitude) to send, or None
+    if place == "Next to a tree (simulated)":
+        if not all(f.exists() for f in INVENTORY_FILES):
+            st.info("The simulated location needs the tree inventory in data/raw (see data/README.md).")
+        else:
+            names = sorted(load_inventory()["species"].unique())
+            choose, another = st.columns([3, 1], vertical_alignment="bottom")
+            # key: the chosen species is kept in st.session_state["sim_species"]
+            choose.selectbox("Stand next to a tree of", names, key="sim_species", on_change=pick_tree)
+            another.button("Another tree", on_click=pick_tree)
+            if st.session_state["sim_point"] is None:    # first time: pick the first tree now
+                pick_tree()
+            point = st.session_state["sim_point"]
+            st.caption(f"A random *{st.session_state['sim_species']}* of the inventory, at "
+                       f"{point[0]:.5f}, {point[1]:.5f}: like being there with the phone's GPS. "
+                       "Useful for a demo outside Barcelona.")
+            show_place(point)
+    elif place == "Type coordinates":
+        lat_box, lon_box = st.columns(2)
+        lat = lat_box.number_input("Latitude", -90.0, 90.0, PLACA_CATALUNYA[0], step=0.0001, format="%.5f")
+        lon = lon_box.number_input("Longitude", -180.0, 180.0, PLACA_CATALUNYA[1], step=0.0001, format="%.5f")
+        point = (lat, lon)
 
     # A form groups its inputs and only sends them when its button is pressed, like the
     # Identify button of the Unity app. Without it, every change would send the photo again
@@ -208,7 +289,7 @@ with identify_tab:
             st.warning("The photo is larger than 10 MB.")
         else:
             with st.spinner("Asking the model..."):      # a spinning icon while we wait for the API
-                result, error = identify(photo)
+                result, error = identify(photo, point)
             if error:
                 st.error(error)
             else:
@@ -221,6 +302,7 @@ with identify_tab:
                     "Species": result["species"],
                     "Confidence": f"{result['confidence']:.0%}",
                     "Sure": "✅" if result["sure"] else "⚠️",
+                    "Location": "📍" if result.get("location") and result["location"]["used"] else "–",
                 })
 
     # Outside "if submitted": the last answer stays on screen in every later rerun
@@ -305,8 +387,22 @@ with model_tab:
     if (DOCS / "confusion_finetuned.png").exists():
         confusion.image(str(DOCS / "confusion_finetuned.png"), caption="Confusion matrix on the test set")
 
+    # Notebook 05: the photo combined with the trees of the inventory around the user
+    st.subheader("With the location")
+    st.write("Simulation on the same 620 test photos: each photo is placed next to a random inventory "
+             "tree of its species, with 10 m of GPS error. The API looks at the trees within 30 m.")
+    photo_col, map_col, both_col = st.columns(3)
+    photo_col.metric("Photo only", "69.4%", help="Top-1 on the test set")
+    map_col.metric("Map only", "65.9%", help="The most common species within 30 m")
+    both_col.metric("Photo + location", "90.5%", delta="+21.1 points", help="Top-1; top-3: 99.5%")
+    if (DOCS / "location_validation.png").exists():
+        st.image(str(DOCS / "location_validation.png"), width=700,
+                 caption="Validation set: how the search radius and the weight of the map were chosen")
+
     st.markdown("**Limits**\n"
                 "- It only knows 15 species: any other tree gets the most similar one.\n"
                 "- Lookalike species get mixed up: the two pines, *Pyrus* and *Cercis*, "
                 "*Celtis* and *Ulmus*, *Quercus ilex* and *Ligustrum*.\n"
-                "- Photos of fruits, bark or flowers are harder than photos of leaves.")
+                "- Photos of fruits, bark or flowers are harder than photos of leaves.\n"
+                "- The location only helps with trees of the city's inventory (streets and parks), "
+                "and the simulation assumes the GPS works and the photo is of the tree next to you.")
