@@ -12,6 +12,8 @@ bottom. That "rerun" is why this panel:
   - caches data that does not change (st.cache_data), so it is not read again on every rerun
   - sends the photo inside a form, so it only goes to the API when "Identify" is pressed
   - remembers the simulated location, so it does not jump to another tree on every rerun
+It also saves every identification in data/history.csv, so the History tab still shows
+them after the page is reloaded or the panel is restarted (st.session_state cannot do that).
 """
 from datetime import datetime
 from pathlib import Path
@@ -34,6 +36,7 @@ INVENTORY_FILES = [RAW / "arbrat_viari.csv",    # street trees
                    RAW / "arbrat_zona.csv",     # zone trees
                    RAW / "arbrat_parcs.csv"]    # park trees
 MAX_BYTES = 10 * 1024 * 1024                             # same limit as the API: 10 MB
+HISTORY_PATH = PROJECT_ROOT / "data" / "history.csv"     # every identification, kept between sessions (not in Git)
 PLACA_CATALUNYA = (41.3870, 2.1701)                      # starting point for typed coordinates
 
 st.set_page_config(page_title="Barcelona Trees", page_icon="🌳", layout="wide")
@@ -162,7 +165,50 @@ def show_place(point, metres=60):
 
 
 # ---------------------------------------------------------------------------
-# 5. Showing an answer
+# 5. History saved on disk: it survives reloading the page and restarting the panel
+# ---------------------------------------------------------------------------
+# st.session_state lives only as long as the browser tab: reloading the page empties it.
+# To keep the identifications between sessions, each one is also added as a row to a CSV
+# file. Only the answer is saved, never the photo: a camera photo could show someone's face.
+HISTORY_COLUMNS = ["date", "species", "common_name_es", "confidence", "sure", "location_used", "source"]
+
+
+def save_to_history(result, source):
+    """Add one row to data/history.csv. The first time, the file is created with its header."""
+    location = result.get("location")
+    row = pd.DataFrame([{
+        "date": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "species": result["species"],
+        "common_name_es": result["common_name_es"],
+        "confidence": round(result["confidence"], 3),
+        "sure": result["sure"],
+        "location_used": bool(location and location["used"]),
+        "source": source,                                # "File" or "Camera"
+    }], columns=HISTORY_COLUMNS)
+    # mode="a" (append) adds the row at the end instead of overwriting the file;
+    # the header (column names) is only written when the file does not exist yet
+    row.to_csv(HISTORY_PATH, mode="a", header=not HISTORY_PATH.exists(), index=False)
+
+
+def load_history():
+    """
+    Every saved identification, newest first, or an empty table if there are none yet.
+    No st.cache_data here on purpose: the file changes after every identification, and a
+    cached copy would show an old history. The file is small, so reading it is fast.
+    """
+    if not HISTORY_PATH.exists():
+        return pd.DataFrame(columns=HISTORY_COLUMNS)
+    # The rows are in the order they were saved, so reversing them puts the newest first
+    return pd.read_csv(HISTORY_PATH).iloc[::-1]
+
+
+def delete_history():
+    """Callback of the "Delete history" button: remove the file (the next identification creates a new one)."""
+    HISTORY_PATH.unlink(missing_ok=True)                 # no error if it was already gone
+
+
+# ---------------------------------------------------------------------------
+# 6. Showing an answer
 # ---------------------------------------------------------------------------
 def show_result(result, photo_bytes):
     """The photo on the left; the species, three numbers and the top 3 on the right."""
@@ -207,7 +253,7 @@ def show_result(result, photo_bytes):
 
 
 # ---------------------------------------------------------------------------
-# 6. Sidebar: server status and tips
+# 7. Sidebar: server status and tips
 # ---------------------------------------------------------------------------
 with st.sidebar:
     st.header("🖥️ Server")
@@ -234,12 +280,13 @@ with st.sidebar:
 
 
 # ---------------------------------------------------------------------------
-# 7. Main page: title and tabs
+# 8. Main page: title and tabs
 # ---------------------------------------------------------------------------
 st.title("🌳 Barcelona Trees")
 st.write("Identify the 15 most common street trees of Barcelona from a photo of their leaves.")
 
-identify_tab, map_tab, species_tab, model_tab = st.tabs(["🔍 Identify", "🗺️ Map", "🌳 Species", "📊 Model"])
+identify_tab, history_tab, map_tab, species_tab, model_tab = st.tabs(
+    ["🔍 Identify", "🕓 History", "🗺️ Map", "🌳 Species", "📊 Model"])
 
 # --- Tab 1: Identify -------------------------------------------------------
 with identify_tab:
@@ -304,6 +351,7 @@ with identify_tab:
                     "Sure": "✅" if result["sure"] else "⚠️",
                     "Location": "📍" if result.get("location") and result["location"]["used"] else "–",
                 })
+                save_to_history(result, source)          # and a row to the file, for the History tab
 
     # Outside "if submitted": the last answer stays on screen in every later rerun
     if st.session_state["result"] is not None:
@@ -312,9 +360,49 @@ with identify_tab:
     if st.session_state["history"]:
         st.subheader("Photos identified in this session")
         st.dataframe(pd.DataFrame(st.session_state["history"]), hide_index=True)
-        st.caption("Reloading the page starts a new session and empties this list.")
+        st.caption("Reloading the page starts a new session and empties this list. "
+                   "The History tab keeps every identification.")
 
-# --- Tab 2: Map ------------------------------------------------------------
+# --- Tab 2: History --------------------------------------------------------
+with history_tab:
+    st.subheader("Every photo identified with this panel")
+    st.write("Saved in data/history.csv, so it is still here after reloading the page or restarting "
+             "the panel. Only the answer is saved, never the photo.")
+    history = load_history()
+    if history.empty:
+        st.info("No identifications yet: identify a photo in the Identify tab.")
+    else:
+        total, sure_share, different = st.columns(3)
+        total.metric("Identifications", len(history))
+        sure_share.metric("Sure answers", f"{history['sure'].mean():.0%}",
+                          help="Answers with at least 70% confidence (green label)")
+        different.metric("Different species", history["species"].nunique())
+
+        shown = history.assign(confidence=history["confidence"] * 100)   # 0.953 -> 95.3 for the bar
+        st.dataframe(shown, hide_index=True, column_config={
+            "date": "Date",
+            "species": "Species",
+            "common_name_es": "Spanish",
+            "confidence": st.column_config.ProgressColumn("Confidence", min_value=0, max_value=100,
+                                                          format="%.0f%%"),
+            "sure": "Sure",
+            "location_used": "Location",
+            "source": "Photo from",
+        })
+        chart, actions = st.columns([2, 1])
+        # How many times each species was identified, the most frequent first.
+        # With horizontal=True the axes swap: x_label names the species axis, now vertical
+        counts = history["species"].value_counts().rename_axis("species").reset_index(name="times")
+        chart.bar_chart(counts, x="species", y="times", horizontal=True, sort="-times",
+                        x_label="", y_label="Times identified")
+
+        actions.download_button("Download the history (CSV)", history.to_csv(index=False),
+                                file_name="history.csv", mime="text/csv")
+        # Two steps, so one click by mistake cannot delete everything
+        really = actions.checkbox("Yes, I want to delete the whole history")
+        actions.button("Delete history", on_click=delete_history, disabled=not really)
+
+# --- Tab 3: Map ------------------------------------------------------------
 with map_tab:
     st.subheader("Where are they in Barcelona?")
     if not all(f.exists() for f in INVENTORY_FILES):
@@ -334,7 +422,7 @@ with map_tab:
         st.map(chosen_trees, latitude="latitud", longitude="longitud", size=6, color="#2e7d32")
         st.caption("Data: Ajuntament de Barcelona, Open Data BCN (CC BY 4.0).")
 
-# --- Tab 3: Species --------------------------------------------------------
+# --- Tab 4: Species --------------------------------------------------------
 with species_tab:
     st.subheader("The 15 species the model knows")
     st.write("Leaving palms aside, they are 70% of Barcelona's street trees. "
@@ -351,11 +439,12 @@ with species_tab:
             "common_name_ca": "Catalan",
             "trees_in_barcelona": st.column_config.NumberColumn("Trees", format="%d"),
         })
-        # Horizontal bars, from the most common species to the least common
+        # Horizontal bars, from the most common species to the least common.
+        # With horizontal=True the axes swap: x_label names the species axis, now vertical
         chart.bar_chart(species, x="species", y="trees_in_barcelona", horizontal=True,
-                        sort="-trees_in_barcelona", x_label="Trees in Barcelona", y_label="")
+                        sort="-trees_in_barcelona", x_label="", y_label="Trees in Barcelona")
 
-# --- Tab 4: Model ----------------------------------------------------------
+# --- Tab 5: Model ----------------------------------------------------------
 with model_tab:
     st.subheader("How good is the model?")
     st.write("Results on the test set: 620 photos that no model saw during training. "

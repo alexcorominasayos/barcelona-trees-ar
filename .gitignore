@@ -230,3 +230,6 @@ data/processed/images/
 
 # Binary files made by notebook 04
 models/
+
+# Ignore history of sessions
+data/history.csv
