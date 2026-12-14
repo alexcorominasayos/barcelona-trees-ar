@@ -35,6 +35,7 @@ If the client also sends its location, the API combines the photo with the trees
 - [x] Unity app: a virtual plaza to test it in the classroom
 - [x] Augmented reality with Vuforia and the webcam
 - [x] Combine the photo with the trees around the user (location)
+- [x] Test panel: history saved between sessions and a rule-based chatbot
 
 ## Data
 
@@ -199,14 +200,18 @@ This is the main part of the real answer of `POST /process` to a photo of plane 
 
 ![Streamlit test panel: a Japanese pagoda tree identified with 99% confidence, its top 3 and the photos of the session](docs/streamlit_panel.png)
 
-[`src/panel.py`](src/panel.py) is a [Streamlit](https://streamlit.io/) page. It does not load the model: it sends the photo to the API exactly as the Unity app does, so it tests the whole chain. The sidebar shows whether the API is running, and the page has four tabs:
+[`src/panel.py`](src/panel.py) is a [Streamlit](https://streamlit.io/) page. It does not load the model: it sends the photo to the API exactly as the Unity app does, so it tests the whole chain. The sidebar shows whether the API is running, and the page has six tabs:
 
 - **Identify:** upload a photo or take one with the webcam and press **Identify**. It shows the species, the confidence, how many trees of that species Barcelona has, the answer time, the top 3 and the full JSON, plus a list of the photos identified in the session. Optionally, choose a location: next to a random inventory tree of a species (simulated, handy for a demo outside Barcelona) or typed coordinates. A small map shows the point and the trees around it, and the answer says what the location added.
+- **History:** every identification made with the panel, saved in `data/history.csv`, so it is still there after reloading the page or restarting the panel. It shows how many photos were identified, the share of sure answers, a table, a chart of the species identified most, a CSV download and a two-step delete. Only the answer is saved, never the photo.
+- **Chat:** a small chatbot that answers questions about the 15 species, the last answer, the history and the model, in English, Spanish or Catalan. It uses rules, not an AI model: [`src/chatbot.py`](src/chatbot.py) looks for a species name or a keyword in the question and answers with the project's own data, so it needs no API key or internet connection.
 - **Map:** where the trees of a species are in Barcelona, one dot per tree of the city's inventory. It starts on the last species identified. It needs the inventory files in `data/raw/` (see [`data/README.md`](data/README.md)).
 - **Species:** the 15 species the model knows and how many trees of each the city has.
 - **Model:** the results table, the training curves, the confusion matrix, the results with the location and the model's limits.
 
 ![Identify tab with a simulated location: the point on a small map and what the trees nearby added to the answer](docs/streamlit_location.png)
+
+![Chat tab: questions in Spanish and English about the lookalikes of the holm oak and the accuracy of the model](docs/streamlit_chat.png)
 
 ![Map tab: the 10,895 Japanese pagoda trees of Barcelona, one green dot each](docs/streamlit_map.png)
 
@@ -264,6 +269,7 @@ barcelona-trees-ar/
 ├── data/
 │   ├── README.md                    how to download the data
 │   ├── species_info.csv             common names and number of trees of each species
+│   ├── history.csv                  identifications saved by the panel (not in Git)
 │   ├── raw/                         original data (not in Git)
 │   └── processed/
 │       └── splits.csv               train / validation / test split
@@ -279,7 +285,8 @@ barcelona-trees-ar/
 │   ├── download_inaturalist.py      first photo download
 │   ├── download_more_inaturalist.py second download, without repeating photos
 │   ├── api.py                       FastAPI server: photo (and location) in, species out
-│   ├── panel.py                     Streamlit panel: identify, map, species, results
+│   ├── panel.py                     Streamlit panel: identify, history, chat, map, species, results
+│   ├── chatbot.py                   rule-based chatbot of the panel's Chat tab
 │   └── copy_photos_to_unity.py      copies the plaza photos and writes their credits
 ├── unity/BarcelonaTreesAR/          Unity project
 │   └── Assets/

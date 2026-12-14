@@ -35,6 +35,7 @@ Si el cliente envía también su ubicación, la API combina la foto con los árb
 - [x] App de Unity: una plaza virtual para probarla en clase
 - [x] Realidad aumentada con Vuforia y la webcam
 - [x] Combinar la foto con los árboles que rodean al usuario (ubicación)
+- [x] Panel de pruebas: historial guardado entre sesiones y un chatbot con reglas
 
 ## Datos
 
@@ -199,14 +200,18 @@ Esta es la parte principal de la respuesta real de `POST /process` a una foto de
 
 ![Panel de pruebas de Streamlit: una acacia del Japón identificada con un 99 % de confianza, su top 3 y las fotos de la sesión](docs/streamlit_panel.png)
 
-[`src/panel.py`](src/panel.py) es una página de [Streamlit](https://streamlit.io/). No carga el modelo: envía la foto a la API exactamente igual que la app de Unity, así que prueba toda la cadena. La barra lateral muestra si la API está en marcha, y la página tiene cuatro pestañas:
+[`src/panel.py`](src/panel.py) es una página de [Streamlit](https://streamlit.io/). No carga el modelo: envía la foto a la API exactamente igual que la app de Unity, así que prueba toda la cadena. La barra lateral muestra si la API está en marcha, y la página tiene seis pestañas:
 
 - **Identify:** sube una foto o hazla con la webcam y pulsa **Identify**. Muestra la especie, la confianza, cuántos árboles de esa especie hay en Barcelona, el tiempo de respuesta, el top 3 y el JSON completo, además de una lista de las fotos identificadas en la sesión. Opcionalmente se puede elegir una ubicación: junto a un árbol del inventario de una especie elegido al azar (simulada, útil para una demo fuera de Barcelona) o unas coordenadas escritas a mano. Un mapa pequeño muestra el punto y los árboles de alrededor, y la respuesta explica qué ha aportado la ubicación.
+- **History:** todas las identificaciones hechas con el panel, guardadas en `data/history.csv`, así que siguen ahí después de recargar la página o reiniciar el panel. Muestra cuántas fotos se han identificado, el porcentaje de respuestas seguras, una tabla, un gráfico de las especies más identificadas, una descarga en CSV y un borrado en dos pasos. Solo se guarda la respuesta, nunca la foto.
+- **Chat:** un pequeño chatbot que responde preguntas sobre las 15 especies, la última respuesta, el historial y el modelo, en inglés, castellano o catalán. Funciona con reglas, no con un modelo de IA: [`src/chatbot.py`](src/chatbot.py) busca el nombre de una especie o una palabra clave en la pregunta y responde con los datos del propio proyecto, así que no necesita clave de API ni conexión a internet.
 - **Map:** dónde están los árboles de una especie en Barcelona, con un punto por cada árbol del inventario de la ciudad. Empieza en la última especie identificada. Necesita los ficheros del inventario en `data/raw/` (consulta [`data/README.md`](data/README.md)).
 - **Species:** las 15 especies que conoce el modelo y cuántos árboles de cada una tiene la ciudad.
 - **Model:** la tabla de resultados, las curvas de entrenamiento, la matriz de confusión, los resultados con la ubicación y los límites del modelo.
 
 ![Pestaña Identify con una ubicación simulada: el punto en un mapa pequeño y lo que han aportado los árboles cercanos a la respuesta](docs/streamlit_location.png)
+
+![Pestaña Chat: preguntas en castellano y en inglés sobre las especies parecidas a la encina y el acierto del modelo](docs/streamlit_chat.png)
 
 ![Pestaña Map: las 10.895 acacias del Japón de Barcelona, cada una con un punto verde](docs/streamlit_map.png)
 
@@ -264,6 +269,7 @@ barcelona-trees-ar/
 ├── data/
 │   ├── README.md                    cómo descargar los datos
 │   ├── species_info.csv             nombres comunes y número de árboles de cada especie
+│   ├── history.csv                  identificaciones guardadas por el panel (no están en Git)
 │   ├── raw/                         datos originales (no están en Git)
 │   └── processed/
 │       └── splits.csv               división en entrenamiento / validación / test
@@ -279,7 +285,8 @@ barcelona-trees-ar/
 │   ├── download_inaturalist.py      primera descarga de fotos
 │   ├── download_more_inaturalist.py segunda descarga, sin repetir fotos
 │   ├── api.py                       servidor FastAPI: entra una foto (y la ubicación), sale la especie
-│   ├── panel.py                     panel de Streamlit: identificar, mapa, especies, resultados
+│   ├── panel.py                     panel de Streamlit: identificar, historial, chat, mapa, especies, resultados
+│   ├── chatbot.py                   chatbot con reglas de la pestaña Chat del panel
 │   └── copy_photos_to_unity.py      copia las fotos de la plaza y escribe sus créditos
 ├── unity/BarcelonaTreesAR/          proyecto de Unity
 │   └── Assets/
@@ -307,4 +314,4 @@ El notebook 03 (SVM) se ejecutó antes de la segunda descarga. Para repetir su r
 
 ## Autor
 
-Àlex Coromina Saós · proyecto de la asignatura RAIA, 2026.
+Àlex Coromina Sayós · proyecto de la asignatura RAIA, 2026.
