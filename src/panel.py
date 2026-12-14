@@ -14,6 +14,7 @@ bottom. That "rerun" is why this panel:
   - remembers the simulated location, so it does not jump to another tree on every rerun
 It also saves every identification in data/history.csv, so the History tab still shows
 them after the page is reloaded or the panel is restarted (st.session_state cannot do that).
+The Chat tab answers questions about the trees with simple rules written in src/chatbot.py.
 """
 from datetime import datetime
 from pathlib import Path
@@ -21,6 +22,10 @@ from pathlib import Path
 import pandas as pd
 import requests
 import streamlit as st
+
+# Our own file src/chatbot.py. "streamlit run src/panel.py" adds the src folder to Python's
+# search path, so it can be imported like any library
+from chatbot import WELCOME, answer
 
 # ---------------------------------------------------------------------------
 # 1. Settings
@@ -46,13 +51,16 @@ st.set_page_config(page_title="Barcelona Trees", page_icon="🌳", layout="wide"
 # ---------------------------------------------------------------------------
 # Each browser tab is a separate session with its own st.session_state (like a dictionary).
 # Reloading the page starts a new session, which starts empty again.
-for key, empty_value in {"result": None, "photo": None, "history": [], "sim_point": None}.items():
+FIRST_CHAT = [{"role": "assistant", "content": WELCOME}]     # the chatbot starts by saying hello
+for key, empty_value in {"result": None, "photo": None, "history": [], "sim_point": None,
+                         "chat": list(FIRST_CHAT)}.items():      # list(): a copy, so FIRST_CHAT never changes
     if key not in st.session_state:                      # only the first time in this session
         st.session_state[key] = empty_value
 # "result":  last answer of POST /process
 # "photo":   bytes of the photo of that answer, to show it next to the answer
 # "history": one row per photo identified in this session
 # "sim_point": (latitude, longitude) of the tree chosen for the simulated location
+# "chat":    the messages of the Chat tab, each one {"role": "user" or "assistant", "content": text}
 
 
 # ---------------------------------------------------------------------------
@@ -208,7 +216,21 @@ def delete_history():
 
 
 # ---------------------------------------------------------------------------
-# 6. Showing an answer
+# 6. Chat: the rules are in src/chatbot.py, here only what it needs from the panel
+# ---------------------------------------------------------------------------
+@st.cache_data
+def load_species_info():
+    """The 15 species with their names and number of trees (data/species_info.csv), read only once."""
+    return pd.read_csv(SPECIES_INFO_PATH)
+
+
+def clear_chat():
+    """Callback of the "Clear the conversation" button: back to the welcome message only."""
+    st.session_state["chat"] = list(FIRST_CHAT)          # a copy again, like at the start
+
+
+# ---------------------------------------------------------------------------
+# 7. Showing an answer
 # ---------------------------------------------------------------------------
 def show_result(result, photo_bytes):
     """The photo on the left; the species, three numbers and the top 3 on the right."""
@@ -253,7 +275,7 @@ def show_result(result, photo_bytes):
 
 
 # ---------------------------------------------------------------------------
-# 7. Sidebar: server status and tips
+# 8. Sidebar: server status and tips
 # ---------------------------------------------------------------------------
 with st.sidebar:
     st.header("🖥️ Server")
@@ -276,17 +298,18 @@ with st.sidebar:
                 "- The model only knows the 15 species of the **Species** tab: "
                 "any other tree gets the most similar one.\n"
                 "- Below 70% confidence the answer is shown in yellow: try a closer photo.\n"
-                "- Add a **location** and the API also looks at the trees around you.")
+                "- Add a **location** and the API also looks at the trees around you.\n"
+                "- Questions about the trees or your results? Ask in the **Chat** tab.")
 
 
 # ---------------------------------------------------------------------------
-# 8. Main page: title and tabs
+# 9. Main page: title and tabs
 # ---------------------------------------------------------------------------
 st.title("🌳 Barcelona Trees")
 st.write("Identify the 15 most common street trees of Barcelona from a photo of their leaves.")
 
-identify_tab, history_tab, map_tab, species_tab, model_tab = st.tabs(
-    ["🔍 Identify", "🕓 History", "🗺️ Map", "🌳 Species", "📊 Model"])
+identify_tab, history_tab, chat_tab, map_tab, species_tab, model_tab = st.tabs(
+    ["🔍 Identify", "🕓 History", "💬 Chat", "🗺️ Map", "🌳 Species", "📊 Model"])
 
 # --- Tab 1: Identify -------------------------------------------------------
 with identify_tab:
@@ -402,7 +425,28 @@ with history_tab:
         really = actions.checkbox("Yes, I want to delete the whole history")
         actions.button("Delete history", on_click=delete_history, disabled=not really)
 
-# --- Tab 3: Map ------------------------------------------------------------
+# --- Tab 3: Chat -----------------------------------------------------------
+with chat_tab:
+    st.subheader("Ask about the trees")
+    st.write("A chatbot with rules, not an AI model: it looks for keywords in your question (English, "
+             "Spanish or Catalan) and answers with the project's own data. No internet or API key needed.")
+    # A box of fixed height for the messages: when it is full, it scrolls instead of growing.
+    # It is created here, above the input, and filled further down
+    messages = st.container(height=430)
+    question = st.chat_input("Ask something, for example: How many Platanus are there?")
+    if question:                                         # only in the rerun right after sending it
+        reply = answer(question, load_species_info(),    # the 15 species (cached)
+                       st.session_state["result"],       # the last answer of this session, or None
+                       load_history())                   # the history saved on disk
+        st.session_state["chat"].append({"role": "user", "content": question})
+        st.session_state["chat"].append({"role": "assistant", "content": reply})
+    # Draw the whole conversation every rerun, like the rest of the page
+    for message in st.session_state["chat"]:
+        avatar = "🌳" if message["role"] == "assistant" else None   # None: Streamlit's default icon
+        messages.chat_message(message["role"], avatar=avatar).markdown(message["content"])
+    st.button("Clear the conversation", on_click=clear_chat)
+
+# --- Tab 4: Map ------------------------------------------------------------
 with map_tab:
     st.subheader("Where are they in Barcelona?")
     if not all(f.exists() for f in INVENTORY_FILES):
@@ -422,7 +466,7 @@ with map_tab:
         st.map(chosen_trees, latitude="latitud", longitude="longitud", size=6, color="#2e7d32")
         st.caption("Data: Ajuntament de Barcelona, Open Data BCN (CC BY 4.0).")
 
-# --- Tab 4: Species --------------------------------------------------------
+# --- Tab 5: Species --------------------------------------------------------
 with species_tab:
     st.subheader("The 15 species the model knows")
     st.write("Leaving palms aside, they are 70% of Barcelona's street trees. "
@@ -444,7 +488,7 @@ with species_tab:
         chart.bar_chart(species, x="species", y="trees_in_barcelona", horizontal=True,
                         sort="-trees_in_barcelona", x_label="", y_label="Trees in Barcelona")
 
-# --- Tab 5: Model ----------------------------------------------------------
+# --- Tab 6: Model ----------------------------------------------------------
 with model_tab:
     st.subheader("How good is the model?")
     st.write("Results on the test set: 620 photos that no model saw during training. "
